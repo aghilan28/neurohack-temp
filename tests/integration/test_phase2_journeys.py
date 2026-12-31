@@ -285,5 +285,5 @@ def test_journey_d_h_eegnet_pipeline(tmp_path):
             NeuroVisionPipeline().run(cfg, dataset=ds, run_id="r_dl", runs_dir=tmp_path / "runs")
     else:
         res = NeuroVisionPipeline().run(cfg, dataset=ds, run_id="r_dl", runs_dir=tmp_path / "runs")
-        pred = NeuroVisionPipeline().predict(res.model_artifact_path, ds)
+        pred = NeuroVisionPipeline().predict(res.model_artifact_path, ds, expected_sha256=res.artifact_sha256)
         assert pred["n_samples"] == 18

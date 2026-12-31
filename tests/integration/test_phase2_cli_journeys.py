@@ -229,7 +229,9 @@ def test_p2_4_p2_5_p2_6_signal_snapshot_refit_and_xgb_honesty(tmp_path):
         spec = reg.get_spec(mid)
         if spec.available:
             assert reg.create(mid) is not None
-    assert reg.get_spec("L5_XGB").available is False
+    from emolab.models import XGBOOST_AVAILABLE
+
+    assert reg.get_spec("L5_XGB").available is XGBOOST_AVAILABLE
 
 
 @pytest.mark.skipif(not TORCH_AVAILABLE, reason="PyTorch not installed in .venv")
