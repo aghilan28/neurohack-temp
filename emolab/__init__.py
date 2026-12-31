@@ -18,7 +18,7 @@ def _resolve_version() -> str:
             m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
             if m:
                 return m.group(1)
-        return "0.2.0rc2"
+        return "0.2.0rc3"
 
 
 __version__ = _resolve_version()

@@ -4,4 +4,4 @@
 2. **Optional Deep Learning & XGBoost Backends:** `torch` and `xgboost` are optional extras (`pip install -e ".[dl,xgb]"`). When not installed, `L7_EEGNET`, `L7_SHALLOW_CONVNET`, `L7_DEEP_CONVNET`, and `L5_XGB` are registered with `available=False` and gated cleanly; when installed, they are enabled (`available=True`) and exercised in CI (`optional-dl`) / local tests. `L7_TSCEPTION` remains deferred.
 3. **Artifact Serialization Format:** Model artifacts (v2) use `joblib` for scikit-learn/Riemannian/PyTorch bundles and are denied by default (`trusted_local=False`). Run-generated models write a `.sha256` sidecar, which CLI `predict` only accepts when `--trust-run-sidecar` is explicitly passed and verified against the run's `manifest.json`; externally supplied artifacts require an independently trusted `--trusted-sha256` digest.
 4. **Coverage Tooling:** CI enforces `--cov=emolab --cov-fail-under=80` via `pytest-cov`.
-5. **Licensing:** No `LICENSE` file is included pending explicit project-owner licensing confirmation.
+5. **Licensing:** Released under the MIT License (`LICENSE`).

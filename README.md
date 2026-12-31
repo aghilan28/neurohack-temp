@@ -1,6 +1,6 @@
 # NeuroVision (`emolab`) — EEG Emotion Classification Platform
 
-**Version:** `0.2.0rc2` · **Competition:** NeuroHack 2027 (BioGen Track, Shaastra 2027, IIT Madras)
+**Version:** `0.2.0rc3` · **Competition:** NeuroHack 2027 (BioGen Track, Shaastra 2027, IIT Madras)
 
 NeuroVision (`emolab`) is a CPU-capable, leakage-governed Python modular monolith for EEG emotion classification supporting **Continuous EEG**, **Epoched EEG**, and **Pre-extracted Features**.
 
