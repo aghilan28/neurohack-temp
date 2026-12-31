@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
+import pandas as pd
 
 from emolab.config import EmolabConfig
 from emolab.contracts import (
@@ -70,6 +71,86 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
         ds_id = config.dataset.dataset_id if config and config.dataset.dataset_id != "unspecified" else Path(payload.source_path).stem
         ver = payload.checksum_sha256[:16] if payload.checksum_sha256 else "unhashed"
 
+        # Optional supervised labels from annotations or sidecar JSON/CSV
+        labels_arr = None
+        label_spec = None
+        samples: list[SampleRef] = []
+        sidecar: dict[str, object] = {}
+        if mapping.sidecar_path:
+            sp = Path(mapping.sidecar_path)
+            if not sp.exists():
+                raise MappingValidationError(f"Sidecar file not found: {sp}")
+            import json as _json
+            sidecar = _json.loads(sp.read_text(encoding="utf-8"))
+        elif payload.source_path:
+            auto_sc = Path(payload.source_path).with_suffix(".json")
+            if auto_sc.exists():
+                import json as _json
+                sidecar = _json.loads(auto_sc.read_text(encoding="utf-8"))
+
+        if "label" in sidecar or "labels" in sidecar:
+            raw_lbl = sidecar.get("labels", sidecar.get("label"))
+            if isinstance(raw_lbl, list):
+                raw_vals = raw_lbl
+            else:
+                raw_vals = [raw_lbl]
+            if mapping.label_mapping:
+                unknown = sorted({str(v) for v in raw_vals if str(v) not in mapping.label_mapping})
+                if unknown:
+                    raise MappingValidationError(f"Unmapped sidecar label values: {unknown}")
+                labels_arr = np.array([mapping.label_mapping[str(v)] for v in raw_vals], dtype=np.int64)
+                c_names = mapping.class_names or tuple(sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k]))
+                label_spec = LabelSpec(
+                    target_name=mapping.label_field or "emotion",
+                    task_type=TaskType.BINARY_CLASSIFICATION if len(c_names) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
+                    original_values=tuple(sorted({str(v) for v in raw_vals})),
+                    canonical_mapping=mapping.label_mapping,
+                    class_names=c_names,
+                    class_ids=tuple(range(len(c_names))),
+                    label_source="sidecar",
+                )
+            else:
+                labels_arr = np.asarray(raw_vals)
+        elif payload.annotations and mapping.label_mapping:
+            matched = [a for a in payload.annotations if str(a.get("description", "")) in mapping.label_mapping]
+            if matched:
+                # Validate event timing against recording duration
+                n_samp = payload.data.shape[1]
+                sf = float(sfreq.value) if sfreq.value else None
+                for a in matched:
+                    onset = float(a.get("onset_sec", 0.0))
+                    if onset < 0 or (sf is not None and onset * sf > n_samp):
+                        raise MappingValidationError(f"Event onset {onset}s out of signal bounds [0, {n_samp / sf if sf else '?'}s]")
+                raw_vals = [str(a["description"]) for a in matched]
+                labels_arr = np.array([mapping.label_mapping[v] for v in raw_vals], dtype=np.int64)
+                c_names = mapping.class_names or tuple(sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k]))
+                label_spec = LabelSpec(
+                    target_name=mapping.label_field or "event_label",
+                    task_type=TaskType.BINARY_CLASSIFICATION if len(c_names) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
+                    original_values=tuple(sorted(set(raw_vals))),
+                    canonical_mapping=mapping.label_mapping,
+                    class_names=c_names,
+                    class_ids=tuple(range(len(c_names))),
+                    label_source="container_annotations",
+                )
+
+        if "subject_id" in sidecar:
+            subj_val = str(sidecar["subject_id"])
+            samples = [
+                SampleRef(
+                    sample_id=f"{ds_id}_rec0",
+                    subject_id=Field.known(subj_val, source="sidecar"),
+                    session_id=Field.known(str(sidecar.get("session_id", "ses1")), source="sidecar") if "session_id" in sidecar else Field.missing("no session_id"),
+                    trial_id=Field.known(str(sidecar.get("trial_id", "t0")), source="sidecar") if "trial_id" in sidecar else Field.missing("no trial_id"),
+                )
+            ]
+
+        if mapping.require_labels and labels_arr is None:
+            raise MappingValidationError(
+                f"Supervised ingestion of {Path(payload.source_path).name} requires usable labels, "
+                "mapped container annotations, or a label sidecar"
+            )
+
         return EEGDataset(
             identity=DatasetIdentity(dataset_id=ds_id, dataset_version=ver, logical_name=Path(payload.source_path).name),
             representation_type=RepresentationType.CONTINUOUS_EEG,
@@ -80,10 +161,25 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
                 Field.known(ch_units[0], source="container_header") if ch_units else Field.unknown()
             ),
             channels=channels,
+            samples=tuple(samples),
+            labels=labels_arr,
+            label_spec=label_spec,
             preprocessing_state=PreprocessingState(original_sfreq=sfreq, current_sfreq=sfreq),
             provenance=payload.provenance,
             metadata={"annotations": payload.annotations, "raw_metadata": payload.raw_metadata},
         )
+
+
+def _extract_csv_identity(df: pd.DataFrame, idx: int, col_name: Optional[str], missing_reason: str) -> Field[str]:
+    if not col_name or col_name not in df.columns:
+        return Field.missing(missing_reason)
+    val = df.iloc[idx][col_name]
+    if pd.isna(val):
+        return Field.missing(f"{col_name} is null/NaN")
+    s = str(val).strip()
+    if not s or s.lower() in {"nan", "none", "null", "na"}:
+        return Field.missing(f"{col_name} is empty/missing")
+    return Field.known(s, source="csv")
 
 
 class TabularFeatureAdapter(BaseDatasetAdapter):
@@ -115,8 +211,28 @@ class TabularFeatureAdapter(BaseDatasetAdapter):
             raise MappingValidationError("CSV RawPayload has no tabular_data")
 
         feat_cols = list(mapping.feature_columns)
-        if not feat_cols:
-            exclude = {c for c in (mapping.subject_field, mapping.session_field, mapping.trial_field, mapping.stimulus_field, mapping.label_field) if c}
+        if feat_cols:
+            if mapping.label_field and mapping.label_field in feat_cols:
+                raise MappingValidationError(
+                    f"label_field {mapping.label_field!r} cannot be included in feature_columns"
+                )
+        else:
+            if not mapping.label_field:
+                raise MappingValidationError(
+                    "Ambiguous CSV feature mapping: specify explicit feature_columns or label_field"
+                )
+            exclude = {
+                c
+                for c in (
+                    mapping.subject_field,
+                    mapping.session_field,
+                    mapping.trial_field,
+                    mapping.stimulus_field,
+                    mapping.group_field,
+                    mapping.label_field,
+                )
+                if c
+            }
             feat_cols = [c for c in payload.raw_metadata.get("numeric_columns", ()) if c not in exclude]
         if not feat_cols:
             raise MappingValidationError("No feature_columns specified or discovered in CSV")
@@ -154,10 +270,29 @@ class TabularFeatureAdapter(BaseDatasetAdapter):
 
         samples = []
         for idx in range(len(df)):
-            subj = Field.known(str(df.iloc[idx][mapping.subject_field]), source="csv") if mapping.subject_field and mapping.subject_field in df.columns else Field.missing("no subject_field")
-            sess = Field.known(str(df.iloc[idx][mapping.session_field]), source="csv") if mapping.session_field and mapping.session_field in df.columns else Field.missing("no session_field")
-            trial = Field.known(str(df.iloc[idx][mapping.trial_field]), source="csv") if mapping.trial_field and mapping.trial_field in df.columns else Field.missing("no trial_field")
-            samples.append(SampleRef(sample_id=f"row_{idx}", subject_id=subj, session_id=sess, trial_id=trial))
+            subj = _extract_csv_identity(df, idx, mapping.subject_field, "no subject_field")
+            sess = _extract_csv_identity(df, idx, mapping.session_field, "no session_field")
+            trial = _extract_csv_identity(df, idx, mapping.trial_field, "no trial_field")
+            stim = (
+                _extract_csv_identity(df, idx, mapping.stimulus_field, "no stimulus_field")
+                if mapping.stimulus_field
+                else Field.not_applicable("stimulus_id not supplied")
+            )
+            grp = (
+                _extract_csv_identity(df, idx, mapping.group_field, "no group_field")
+                if mapping.group_field
+                else Field.not_applicable("group_id not supplied")
+            )
+            samples.append(
+                SampleRef(
+                    sample_id=f"row_{idx}",
+                    subject_id=subj,
+                    session_id=sess,
+                    trial_id=trial,
+                    stimulus_id=stim,
+                    group_id=grp,
+                )
+            )
 
         ds_id = config.dataset.dataset_id if config and config.dataset.dataset_id != "unspecified" else Path(payload.source_path).stem
         ver = payload.checksum_sha256[:16] if payload.checksum_sha256 else "unhashed"
@@ -202,6 +337,8 @@ class ArrayEEGAdapter(BaseDatasetAdapter):
         arr = payload.data
         if arr is None and mapping.array_key:
             arr = payload.named_arrays.get(mapping.array_key)
+        if arr is None and len(payload.named_arrays) == 1:
+            arr = next(iter(payload.named_arrays.values()))
         if arr is None:
             raise MappingValidationError("ArrayEEGAdapter requires payload.data or mapping.array_key")
 
@@ -212,14 +349,119 @@ class ArrayEEGAdapter(BaseDatasetAdapter):
             else:
                 raise MappingValidationError("2D array requires explicit dataset.representation in config")
 
-        if mapping.sampling_frequency_hz is None and rep != RepresentationType.PRE_EXTRACTED_FEATURES:
+        # Load optional JSON sidecar
+        sidecar: dict[str, object] = {}
+        if mapping.sidecar_path:
+            sp = Path(mapping.sidecar_path)
+            if not sp.exists():
+                raise MappingValidationError(f"Sidecar file not found: {sp}")
+            import json as _json
+            sidecar = _json.loads(sp.read_text(encoding="utf-8"))
+        elif payload.source_path:
+            auto_sc = Path(payload.source_path).with_suffix(".json")
+            if auto_sc.exists():
+                import json as _json
+                sidecar = _json.loads(auto_sc.read_text(encoding="utf-8"))
+
+        sfreq_val = mapping.sampling_frequency_hz or sidecar.get("sampling_frequency_hz")
+        if sfreq_val is None and rep != RepresentationType.PRE_EXTRACTED_FEATURES:
             raise MappingValidationError("sampling_frequency_hz must be explicitly declared for array EEG")
 
-        sfreq = Field.declared(mapping.sampling_frequency_hz, source="mapping") if mapping.sampling_frequency_hz else Field.not_applicable()
+        sfreq = Field.declared(float(sfreq_val), source="mapping") if sfreq_val else Field.not_applicable()
         axes = ("trials", "channels", "time") if rep == RepresentationType.EPOCHED_EEG else (
             ("channels", "time") if rep == RepresentationType.CONTINUOUS_EEG else ("samples", "features")
         )
-        channels = tuple(ChannelMeta(index=i, original_label=lab) for i, lab in enumerate(mapping.channel_labels)) if rep != RepresentationType.PRE_EXTRACTED_FEATURES else ()
+        ch_labs = mapping.channel_labels or tuple(sidecar.get("channel_labels", ()))
+        channels = tuple(ChannelMeta(index=i, original_label=str(lab)) for i, lab in enumerate(ch_labs)) if rep != RepresentationType.PRE_EXTRACTED_FEATURES else ()
+
+        n_obs = 1 if rep == RepresentationType.CONTINUOUS_EEG else int(arr.shape[0])
+
+        def _resolve_seq(key_name: Optional[str], sidecar_key: str) -> Optional[list[object]]:
+            if key_name:
+                if key_name in payload.named_arrays:
+                    seq = np.asarray(payload.named_arrays[key_name]).reshape(-1).tolist()
+                    return seq
+                if key_name in sidecar:
+                    val = sidecar[key_name]
+                    return val if isinstance(val, list) else [val]
+                raise MappingValidationError(f"Configured array/sidecar key {key_name!r} not found")
+            if sidecar_key in sidecar:
+                val = sidecar[sidecar_key]
+                return val if isinstance(val, list) else [val]
+            return None
+
+        # Labels
+        labels_arr = None
+        label_spec = None
+        raw_lbls = _resolve_seq(mapping.label_key, "labels")
+        if raw_lbls is not None:
+            if len(raw_lbls) != n_obs:
+                raise MappingValidationError(
+                    f"Label count ({len(raw_lbls)}) does not match observation count ({n_obs})"
+                )
+            if mapping.label_mapping:
+                unknown = sorted({str(v) for v in raw_lbls if str(v) not in mapping.label_mapping})
+                if unknown:
+                    raise MappingValidationError(f"Unmapped label values: {unknown}")
+                labels_arr = np.array([mapping.label_mapping[str(v)] for v in raw_lbls], dtype=np.int64)
+                c_names = mapping.class_names or tuple(sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k]))
+                label_spec = LabelSpec(
+                    target_name=mapping.label_field or mapping.label_key or "emotion",
+                    task_type=TaskType.BINARY_CLASSIFICATION if len(c_names) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
+                    original_values=tuple(sorted({str(v) for v in raw_lbls})),
+                    canonical_mapping=mapping.label_mapping,
+                    class_names=c_names,
+                    class_ids=tuple(range(len(c_names))),
+                    label_source=mapping.label_key or "sidecar",
+                )
+            else:
+                labels_arr = np.asarray(raw_lbls)
+                uniq = sorted({int(v) for v in labels_arr.tolist()}) if np.issubdtype(labels_arr.dtype, np.integer) else []
+                if uniq:
+                    c_names = mapping.class_names or tuple(f"class_{c}" for c in uniq)
+                    label_spec = LabelSpec(
+                        target_name=mapping.label_field or mapping.label_key or "emotion",
+                        task_type=TaskType.BINARY_CLASSIFICATION if len(uniq) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
+                        class_names=c_names,
+                        class_ids=tuple(uniq),
+                        label_source=mapping.label_key or "sidecar",
+                    )
+
+        if mapping.require_labels and labels_arr is None:
+            raise MappingValidationError(
+                f"Supervised ingestion of {Path(payload.source_path).name} requires labels via label_key or sidecar"
+            )
+
+        # SampleRef identities
+        subj_seq = _resolve_seq(mapping.subject_key, "subject_ids")
+        sess_seq = _resolve_seq(mapping.session_key, "session_ids")
+        trial_seq = _resolve_seq(mapping.trial_key, "trial_ids")
+        stim_seq = _resolve_seq(mapping.stimulus_key, "stimulus_ids")
+        grp_seq = _resolve_seq(mapping.group_key, "group_ids")
+
+        for name, seq in [("subject", subj_seq), ("session", sess_seq), ("trial", trial_seq), ("stimulus", stim_seq), ("group", grp_seq)]:
+            if seq is not None and len(seq) != n_obs:
+                raise MappingValidationError(f"{name} identity length ({len(seq)}) != n_obs ({n_obs})")
+
+        samples: tuple[SampleRef, ...] = ()
+        if any(s is not None for s in (subj_seq, sess_seq, trial_seq, stim_seq, grp_seq)) or labels_arr is not None:
+            s_list: list[SampleRef] = []
+            for idx in range(n_obs):
+                subj_f = Field.known(str(subj_seq[idx]), source="array") if subj_seq is not None and subj_seq[idx] is not None else Field.missing("no subject_id")
+                sess_f = Field.known(str(sess_seq[idx]), source="array") if sess_seq is not None and sess_seq[idx] is not None else Field.missing("no session_id")
+                trial_f = Field.known(str(trial_seq[idx]), source="array") if trial_seq is not None and trial_seq[idx] is not None else Field.known(f"t_{idx}", source="array")
+                stim_f = Field.known(str(stim_seq[idx]), source="array") if stim_seq is not None and stim_seq[idx] is not None else Field.not_applicable("stimulus_id not supplied")
+                grp_f = Field.known(str(grp_seq[idx]), source="array") if grp_seq is not None and grp_seq[idx] is not None else Field.not_applicable("group_id not supplied")
+                s_list.append(SampleRef(
+                    sample_id=f"arr_{idx}",
+                    subject_id=subj_f,
+                    session_id=sess_f,
+                    trial_id=trial_f,
+                    stimulus_id=stim_f,
+                    group_id=grp_f,
+                ))
+            samples = tuple(s_list)
+
         ds_id = config.dataset.dataset_id if config and config.dataset.dataset_id != "unspecified" else Path(payload.source_path).stem
         ver = payload.checksum_sha256[:16] if payload.checksum_sha256 else "unhashed"
 
@@ -229,8 +471,11 @@ class ArrayEEGAdapter(BaseDatasetAdapter):
             data=arr,
             axes=axes,
             sampling_frequency=sfreq,
-            units=Field.declared(mapping.units, source="mapping") if mapping.units else Field.unknown(),
+            units=Field.declared(mapping.units or sidecar.get("units"), source="mapping") if (mapping.units or sidecar.get("units")) else Field.unknown(),
             channels=channels,
+            samples=samples,
+            labels=labels_arr,
+            label_spec=label_spec,
             preprocessing_state=PreprocessingState(original_sfreq=sfreq, current_sfreq=sfreq) if rep != RepresentationType.PRE_EXTRACTED_FEATURES else PreprocessingState(),
             provenance=payload.provenance,
         )

@@ -11,7 +11,7 @@ from emolab.tracking import hash_array
 
 from .boundary import SplitBoundary
 from .exceptions import LeakageError
-from .grouping import GroupingResolution
+from .grouping import GroupingResolution, resolve_axis_values
 from .ledger import FitLedger
 
 
@@ -49,6 +49,20 @@ def run_leakage_checks(
     te_g = {grouping.group_labels[i] for i in te}
     if tr_g & te_g or tr_g & va_g or va_g & te_g:
         violations.append(f"L02: Group overlap across partitions: {sorted((tr_g & te_g) | (tr_g & va_g) | (va_g & te_g))}")
+
+    # L02b: Independent two-axis disjointness for P09 DoubleDisjoint
+    if boundary.protocol_id == "P09":
+        checks.append("L02_double_disjoint_axes")
+        subj_vals = resolve_axis_values(dataset, "subject_id")
+        stim_vals = resolve_axis_values(dataset, "stimulus_id")
+        tr_subj = {subj_vals[i] for i in tr}
+        te_subj = {subj_vals[i] for i in te}
+        tr_stim = {stim_vals[i] for i in tr}
+        te_stim = {stim_vals[i] for i in te}
+        if tr_subj & te_subj:
+            violations.append(f"L02_P09: Subject overlap across train/test: {sorted(tr_subj & te_subj)}")
+        if tr_stim & te_stim:
+            violations.append(f"L02_P09: Stimulus overlap across train/test: {sorted(tr_stim & te_stim)}")
 
     # L03: Parent-trial / window isolation
     if boundary.parent_isolation_enforced:

@@ -62,6 +62,8 @@ class WindowingEngine:
         parent_subject_id: Field[str] | None = None,
         parent_session_id: Field[str] | None = None,
         parent_trial_id: Field[str] | None = None,
+        parent_stimulus_id: Field[str] | None = None,
+        parent_group_id: Field[str] | None = None,
     ) -> WindowingResult:
         if dataset.representation_type != RepresentationType.CONTINUOUS_EEG:
             raise WindowingError(
@@ -90,6 +92,8 @@ class WindowingEngine:
         subj_f = parent_subject_id or (dataset.samples[0].subject_id if dataset.samples else Field.missing("no subject_id"))
         sess_f = parent_session_id or (dataset.samples[0].session_id if dataset.samples else Field.missing("no session_id"))
         trial_f = parent_trial_id or (dataset.samples[0].trial_id if dataset.samples else Field.missing("no trial_id"))
+        stim_f = parent_stimulus_id or (dataset.samples[0].stimulus_id if dataset.samples else Field.not_applicable("stimulus_id not supplied"))
+        grp_f = parent_group_id or (dataset.samples[0].group_id if dataset.samples else Field.not_applicable("group_id not supplied"))
 
         windows_data: list[np.ndarray] = []
         win_refs: list[WindowRef] = []
@@ -116,7 +120,9 @@ class WindowingEngine:
                 subject_id=subj_f,
                 session_id=sess_f,
                 trial_id=trial_f,
+                stimulus_id=stim_f,
                 window_id=Field.known(wid, source="windowing"),
+                group_id=grp_f,
             ))
             padded_count = 1
         else:
@@ -136,7 +142,9 @@ class WindowingEngine:
                     subject_id=subj_f,
                     session_id=sess_f,
                     trial_id=trial_f,
+                    stimulus_id=stim_f,
                     window_id=Field.known(wid, source="windowing"),
+                    group_id=grp_f,
                 ))
                 start += step_samp
 
@@ -160,7 +168,9 @@ class WindowingEngine:
                         subject_id=subj_f,
                         session_id=sess_f,
                         trial_id=trial_f,
+                        stimulus_id=stim_f,
                         window_id=Field.known(wid, source="windowing"),
+                        group_id=grp_f,
                     ))
                     padded_count += 1
 
@@ -168,6 +178,18 @@ class WindowingEngine:
             raise WindowingError("Windowing produced 0 windows")
 
         ep_arr = np.stack(windows_data, axis=0)
+        win_labels = None
+        if dataset.labels is not None:
+            lbl_arr = np.asarray(dataset.labels)
+            if lbl_arr.shape[0] == 1:
+                win_labels = np.repeat(lbl_arr, len(windows_data), axis=0)
+            elif lbl_arr.shape[0] == len(windows_data):
+                win_labels = lbl_arr
+            else:
+                raise WindowingError(
+                    f"Cannot align continuous labels of length {lbl_arr.shape[0]} to {len(windows_data)} windows"
+                )
+
         new_ds = EEGDataset(
             identity=DatasetIdentity(
                 dataset_id=f"{dataset.identity.dataset_id}_windowed",
@@ -182,6 +204,8 @@ class WindowingEngine:
             channels=dataset.channels,
             samples=tuple(sample_refs),
             windows=tuple(win_refs),
+            labels=win_labels,
+            label_spec=dataset.label_spec,
             preprocessing_state=dataset.preprocessing_state,
             provenance=dataset.provenance,
             metadata={

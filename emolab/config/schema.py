@@ -31,6 +31,7 @@ class MetadataConfig(_StrictModel):
     session_field: Optional[str] = None
     trial_field: Optional[str] = None
     stimulus_field: Optional[str] = None
+    group_field: Optional[str] = None
     sample_field: Optional[str] = None
     window_field: Optional[str] = None
 
@@ -58,7 +59,7 @@ class SignalConfig(_StrictModel):
     sfreq_hz: Optional[float] = Field(default=None, gt=0.0)
     units: Optional[str] = None
     channels: tuple[str, ...] = ()
-    powerline_hz: Optional[float] = Field(default=None, gt=0.0)
+    powerline_hz: Optional[float] = Field(default=50.0, gt=0.0)
 
 
 class PreprocessingConfig(_StrictModel):
@@ -93,6 +94,19 @@ class FeatureConfig(_StrictModel):
     overlap: float = Field(default=0.5, ge=0.0, lt=1.0)
     representation: str = "tabular"
 
+    @model_validator(mode="after")
+    def _validate_features(self) -> "FeatureConfig":
+        allowed_families = {"rbp", "de", "hjorth", "spec_ent", "ratios", "moments"}
+        bad_fam = [f for f in self.families if f not in allowed_families]
+        if bad_fam:
+            raise ConfigError(f"Unsupported feature families: {bad_fam}; allowed={sorted(allowed_families)}")
+        if not self.families:
+            raise ConfigError("features.families cannot be empty")
+        allowed_reps = {"tabular", "covariance", "tensor"}
+        if self.representation not in allowed_reps:
+            raise ConfigError(f"Unsupported features.representation={self.representation!r}; allowed={sorted(allowed_reps)}")
+        return self
+
 
 class EvaluationConfig(_StrictModel):
     protocol_id: Optional[str] = None
@@ -106,6 +120,12 @@ class ModelConfig(_StrictModel):
     params: dict[str, Any] = Field(default_factory=dict)
     max_train_seconds: float = Field(default=60.0, gt=0.0)
     device: str = "cpu"
+
+    @model_validator(mode="after")
+    def _validate_model_cfg(self) -> "ModelConfig":
+        if self.device not in {"cpu", "cuda", "auto"}:
+            raise ConfigError(f"Unsupported model.device={self.device!r}; allowed=('cpu', 'cuda', 'auto')")
+        return self
 
 
 class OutputConfig(_StrictModel):

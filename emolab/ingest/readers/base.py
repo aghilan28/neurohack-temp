@@ -7,9 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from foundation.eeg_ingestion.ingestion import detect_format as foundation_detect_format
-
-from ..exceptions import AmbiguousFormatError, ReaderNotFoundError, UnsupportedFormatError
+from ..exceptions import AmbiguousFormatError, ReaderExecutionError, ReaderNotFoundError, UnsupportedFormatError
 from ..payload import RawPayload
 
 
@@ -53,8 +51,30 @@ def detect_file_format(source: str | Path) -> FormatDetectionResult:
     with open(path, "rb") as fh:
         header = fh.read(1024)
 
-    # Check foundation sniffer first (EDF/EDF+/BDF/BDF+/FIF/SET)
-    det_enum, decl_enum = foundation_detect_format(str(path))
+    # NumPy .npy magic: \x93NUMPY
+    if header.startswith(b"\x93NUMPY"):
+        return FormatDetectionResult("NPY", "NPY", ext.lstrip(".").upper() or "NPY", "confirmed", "NumPy NPY magic bytes")
+
+    # ZIP / NPZ magic: PK\x03\x04
+    if header.startswith(b"PK\x03\x04") and ext == ".npz":
+        return FormatDetectionResult("NPZ", "NPZ", "NPZ", "confirmed", "ZIP archive with .npz extension")
+
+    # Lazy import of foundation sniffer (pulls in mne) only for non-NPY/NPZ/CSV candidates
+    if ext in {".csv", ".tsv"} and not header.startswith((b"0       ", b"\x89HDF", b"MATLAB", b"FIFF")):
+        return FormatDetectionResult("CSV", "CSV", ext.lstrip(".").upper(), "confirmed", "Delimited tabular text file")
+
+    try:
+        from foundation.eeg_ingestion.ingestion import detect_format as foundation_detect_format
+    except ImportError as exc:
+        if ext in {".edf", ".bdf", ".fif", ".set"}:
+            raise ReaderExecutionError(
+                "Optional dependency 'mne' is required to inspect/read EEG container formats (EDF/BDF/FIF/SET)",
+                context={"path": str(path), "missing_dependency": "mne"},
+            ) from exc
+        det_enum, decl_enum = None, None
+    else:
+        det_enum, decl_enum = foundation_detect_format(str(path))
+
     det_val = det_enum.value if det_enum is not None else None
     decl_val = decl_enum.value if decl_enum is not None else (ext.lstrip(".").upper() if ext else None)
 
@@ -70,14 +90,6 @@ def detect_file_format(source: str | Path) -> FormatDetectionResult:
                 f"Header signature ({det_val}) overrides misleading extension ({ext})",
             )
         return FormatDetectionResult(det_val, det_val, decl_val, "confirmed", "Matched foundation signature")
-
-    # NumPy .npy magic: \x93NUMPY
-    if header.startswith(b"\x93NUMPY"):
-        return FormatDetectionResult("NPY", "NPY", decl_val, "confirmed", "NumPy NPY magic bytes")
-
-    # ZIP / NPZ magic: PK\x03\x04
-    if header.startswith(b"PK\x03\x04") and ext == ".npz":
-        return FormatDetectionResult("NPZ", "NPZ", "NPZ", "confirmed", "ZIP archive with .npz extension")
 
     # HDF5 magic: \x89HDF\r\n\x1a\n (when not .set/.mat)
     if header.startswith(b"\x89HDF\r\n\x1a\n"):

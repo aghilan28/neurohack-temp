@@ -16,17 +16,18 @@ from sklearn.model_selection import (
 
 from emolab.config import EmolabConfig
 from emolab.contracts import EEGDataset
-from emolab.tracking import config_fingerprint, dataset_fingerprint, short_id
+from emolab.tracking import compute_dataset_fingerprint, config_fingerprint, short_id
 
 from .boundary import SplitBoundary, SplitManifest
 from .claims import PermittedClaim, derive_permitted_claim
 from .exceptions import SplitEligibilityError
-from .grouping import GroupingResolution, resolve_groups
+from .grouping import GroupingResolution, resolve_axis_values, resolve_groups
 from .leakage import run_leakage_checks
 from .protocols import ProtocolID, ProtocolRegistry, create_default_protocol_registry
 
+_ALLOWED_GROUP_KEYS = frozenset({"subject_id", "session_id", "trial_id", "stimulus_id", "group_id"})
+
 _AUTO_RANK = (
-    ProtocolID.P09_DOUBLE_DISJOINT,
     ProtocolID.P01_LOSO,
     ProtocolID.P04_STRATIFIED_GROUP_KFOLD,
     ProtocolID.P03_GROUP_KFOLD,
@@ -53,6 +54,21 @@ class AdaptiveSplitSelector:
     def __init__(self, registry: Optional[ProtocolRegistry] = None) -> None:
         self.registry = registry or create_default_protocol_registry()
 
+    def _resolve_protocol_group_keys(
+        self,
+        pid: ProtocolID,
+        config: Optional[EmolabConfig],
+    ) -> tuple[str, ...]:
+        spec = self.registry.get(pid)
+        if pid == ProtocolID.P02_LEAVE_ONE_GROUP_OUT and config and config.evaluation.group_key:
+            gk = config.evaluation.group_key
+            if gk not in _ALLOWED_GROUP_KEYS:
+                raise SplitEligibilityError(
+                    f"Unsupported evaluation.group_key={gk!r}; allowed={sorted(_ALLOWED_GROUP_KEYS)}"
+                )
+            return (gk,)
+        return spec.required_keys
+
     def select_protocol(
         self,
         dataset: EEGDataset,
@@ -62,7 +78,8 @@ class AdaptiveSplitSelector:
         if config and config.evaluation.protocol_id:
             pid = ProtocolID(config.evaluation.protocol_id.upper())
             spec = self.registry.get(pid)
-            grp = resolve_groups(dataset, spec.required_keys)
+            group_keys = self._resolve_protocol_group_keys(pid, config)
+            grp = resolve_groups(dataset, group_keys)
             if grp.n_unique_groups < spec.min_groups:
                 raise SplitEligibilityError(
                     f"Mandated protocol {pid.value} requires >= {spec.min_groups} groups, found {grp.n_unique_groups}"
@@ -72,7 +89,8 @@ class AdaptiveSplitSelector:
         for pid in _AUTO_RANK:
             spec = self.registry.get(pid)
             try:
-                grp = resolve_groups(dataset, spec.required_keys)
+                group_keys = self._resolve_protocol_group_keys(pid, config)
+                grp = resolve_groups(dataset, group_keys)
                 if grp.n_unique_groups >= spec.min_groups:
                     return pid
             except SplitEligibilityError:
@@ -103,9 +121,7 @@ class AdaptiveSplitSelector:
             pid = self.select_protocol(dataset, config)
 
         spec = self.registry.get(pid)
-        group_keys = spec.required_keys
-        if pid == ProtocolID.P02_LEAVE_ONE_GROUP_OUT and config and config.evaluation.group_key:
-            group_keys = (config.evaluation.group_key,)
+        group_keys = self._resolve_protocol_group_keys(pid, config)
 
         grp: GroupingResolution = resolve_groups(dataset, group_keys)
         if grp.n_unique_groups < spec.min_groups:
@@ -119,9 +135,34 @@ class AdaptiveSplitSelector:
         X_dummy = np.zeros((n_obs, 1), dtype=np.float64)
         groups_arr = np.asarray(grp.group_labels)
 
-        if pid in {ProtocolID.P01_LOSO, ProtocolID.P02_LEAVE_ONE_GROUP_OUT, ProtocolID.P09_DOUBLE_DISJOINT}:
+        if pid in {ProtocolID.P01_LOSO, ProtocolID.P02_LEAVE_ONE_GROUP_OUT}:
             splitter = LeaveOneGroupOut()
             raw_folds = list(splitter.split(X_dummy, y, groups_arr))
+        elif pid == ProtocolID.P09_DOUBLE_DISJOINT:
+            subj_vals = resolve_axis_values(dataset, "subject_id")
+            stim_vals = resolve_axis_values(dataset, "stimulus_id")
+            unique_subj = sorted(set(subj_vals))
+            unique_stim = sorted(set(stim_vals))
+            if len(unique_subj) < 3 or len(unique_stim) < 3:
+                raise SplitEligibilityError(
+                    f"Protocol P09 (DoubleDisjoint) requires >= 3 subjects and >= 3 stimuli, "
+                    f"found subjects={len(unique_subj)}, stimuli={len(unique_stim)}"
+                )
+            raw_folds = []
+            for s in unique_subj:
+                for t in unique_stim:
+                    te_idx = np.array([i for i in range(n_obs) if subj_vals[i] == s and stim_vals[i] == t], dtype=int)
+                    tr_idx = np.array([i for i in range(n_obs) if subj_vals[i] != s and stim_vals[i] != t], dtype=int)
+                    if te_idx.size == 0 or tr_idx.size == 0:
+                        continue
+                    if np.unique(y[tr_idx]).size < 2:
+                        continue
+                    raw_folds.append((tr_idx, te_idx))
+            if len(raw_folds) < 2:
+                raise SplitEligibilityError(
+                    f"Protocol P09 (DoubleDisjoint) requires >= 2 valid rectangular folds with >= 2 training classes, "
+                    f"found {len(raw_folds)}"
+                )
         elif pid in {ProtocolID.P03_GROUP_KFOLD, ProtocolID.P06_SESSION_DISJOINT, ProtocolID.P07_TRIAL_DISJOINT, ProtocolID.P08_STIMULUS_DISJOINT}:
             k = min(n_splits, grp.n_unique_groups)
             splitter = GroupKFold(n_splits=k)
@@ -164,7 +205,7 @@ class AdaptiveSplitSelector:
             run_leakage_checks(dataset, b, grp, raise_on_violation=True)
             boundaries.append(b)
 
-        ds_fp = dataset_fingerprint({"id": dataset.identity.dataset_id, "ver": dataset.identity.dataset_version, "n": n_obs})
+        ds_fp = compute_dataset_fingerprint(dataset)
         cfg_fp = config_fingerprint(config) if config else ""
 
         manifest = SplitManifest(

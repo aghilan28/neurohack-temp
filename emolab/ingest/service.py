@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
 
+import numpy as np
+
 from emolab.config import EmolabConfig
-from emolab.contracts import DatasetValidationResult, EEGDataset, ProvenanceRecord
+from emolab.contracts import DatasetIdentity, DatasetValidationResult, EEGDataset, ProvenanceRecord, RepresentationType, SampleRef
 
 from .adapters import (
     AdapterRegistry,
@@ -88,31 +90,114 @@ class IngestionService:
         candidates = disc.files if disc.is_single_file else disc.candidate_data_files
         if not candidates:
             raise IngestionValidationError(f"No readable candidate data files found under {source}")
-        target_file = candidates[0].path
-
-        profile = inspect_dataset(target_file, mode=InspectionMode.STRUCTURAL, registry=self.readers)
-        reader, _ = self.readers.select_for_file(target_file, reader_id=reader_id)
-        opts = dict(reader_options or {})
-        if mapping and mapping.array_key and "array_key" not in opts:
-            opts["array_key"] = mapping.array_key
-        payload = reader.read(target_file, options=opts)
-
-        declared_rep = config.dataset.representation if config else None
-        rep_det = detect_representation(payload, declared_representation=declared_rep)
-        if rep_det.confidence in (
-            RepresentationConfidence.AMBIGUOUS,
-            RepresentationConfidence.UNKNOWN,
-            RepresentationConfidence.INCOMPATIBLE,
-        ):
-            raise AmbiguousRepresentationError(
-                f"Cannot ingest {target_file}: {rep_det.reason}",
-                context={"path": target_file, "candidates": [c.value for c in rep_det.candidates]},
-            )
 
         effective_mapping = mapping or SemanticMapping()
         eff_adapter_id = adapter_id or (config.dataset.adapter_id if config else None)
-        adapter = self.adapters.select(payload, adapter_id=eff_adapter_id)
-        dataset = adapter.adapt(payload, effective_mapping, config=config)
+        declared_rep = config.dataset.representation if config else None
+        opts = dict(reader_options or {})
+        has_extra_keys = any((
+            effective_mapping.label_key,
+            effective_mapping.subject_key,
+            effective_mapping.session_key,
+            effective_mapping.trial_key,
+            effective_mapping.stimulus_key,
+            effective_mapping.group_key,
+        ))
+        if effective_mapping.array_key and "array_key" not in opts and not has_extra_keys:
+            opts["array_key"] = effective_mapping.array_key
+
+        def _ingest_one(fpath: str) -> tuple[EEGDataset, DatasetProfile, str, str, RepresentationDetectionResult]:
+            prof = inspect_dataset(fpath, mode=InspectionMode.STRUCTURAL, registry=self.readers)
+            rdr, _ = self.readers.select_for_file(fpath, reader_id=reader_id)
+            pld = rdr.read(fpath, options=opts)
+            rdet = detect_representation(pld, declared_representation=declared_rep)
+            if rdet.confidence in (
+                RepresentationConfidence.AMBIGUOUS,
+                RepresentationConfidence.UNKNOWN,
+                RepresentationConfidence.INCOMPATIBLE,
+            ):
+                raise AmbiguousRepresentationError(
+                    f"Cannot ingest {fpath}: {rdet.reason}",
+                    context={"path": fpath, "candidates": [c.value for c in rdet.candidates]},
+                )
+            adp = self.adapters.select(pld, adapter_id=eff_adapter_id)
+            ds_one = adp.adapt(pld, effective_mapping, config=config)
+            return ds_one, prof, rdr.reader_id, adp.adapter_id, rdet
+
+        if len(candidates) == 1:
+            target_file = candidates[0].path
+            dataset, profile, rdr_id, adp_id, rep_det = _ingest_one(target_file)
+            extra_meta: dict[str, Any] = {}
+        else:
+            datasets: list[EEGDataset] = []
+            file_provs: list[dict[str, Any]] = []
+            profile = inspect_dataset(candidates[0].path, mode=InspectionMode.STRUCTURAL, registry=self.readers)
+            rdr_id, adp_id, rep_det = "", "", None
+            for f_idx, cand in enumerate(candidates):
+                ds_i, _, r_i, a_i, rd_i = _ingest_one(cand.path)
+                if not rdr_id:
+                    rdr_id, adp_id, rep_det = r_i, a_i, rd_i
+                prefix = f"f{f_idx}_{Path(cand.path).stem}::"
+                prefixed_samples = tuple(
+                    SampleRef(
+                        sample_id=f"{prefix}{s.sample_id}",
+                        subject_id=s.subject_id,
+                        session_id=s.session_id,
+                        trial_id=s.trial_id,
+                        stimulus_id=s.stimulus_id,
+                        window_id=s.window_id,
+                        group_id=s.group_id,
+                    )
+                    for s in ds_i.samples
+                )
+                datasets.append(replace(ds_i, samples=prefixed_samples))
+                file_provs.append({"path": cand.path, "sha256": ds_i.provenance.source_sha256 if ds_i.provenance else None})
+
+            ref = datasets[0]
+            if ref.representation_type == RepresentationType.CONTINUOUS_EEG:
+                raise IngestionValidationError(
+                    "Multi-file directory aggregation supports pre_extracted_features and epoched_eeg; "
+                    "continuous_eeg files must be windowed first"
+                )
+            for other in datasets[1:]:
+                if other.representation_type != ref.representation_type:
+                    raise IngestionValidationError(
+                        f"Mixed representations in directory: {ref.representation_type.value} vs {other.representation_type.value}"
+                    )
+                if other.sampling_frequency.value != ref.sampling_frequency.value:
+                    raise IngestionValidationError(
+                        f"Mismatched sampling_frequency in directory: {ref.sampling_frequency.value} vs {other.sampling_frequency.value}"
+                    )
+                if tuple(c.original_label for c in other.channels) != tuple(c.original_label for c in ref.channels):
+                    raise IngestionValidationError("Mismatched channel schemas across directory files")
+                if other.feature_names != ref.feature_names:
+                    raise IngestionValidationError("Mismatched feature_names across directory files")
+                if other.data.shape[1:] != ref.data.shape[1:]:
+                    raise IngestionValidationError(f"Mismatched sample shape in directory: {ref.data.shape[1:]} vs {other.data.shape[1:]}")
+                if (other.labels is None) != (ref.labels is None):
+                    raise IngestionValidationError("Mixed labeled and unlabeled files in directory")
+
+            merged_data = np.concatenate([d.data for d in datasets], axis=0)
+            merged_labels = np.concatenate([d.labels for d in datasets], axis=0) if ref.labels is not None else None
+            merged_samples = tuple(s for d in datasets for s in d.samples)
+            ds_id = config.dataset.dataset_id if config and config.dataset.dataset_id != "unspecified" else Path(source).name
+            dataset = EEGDataset(
+                identity=DatasetIdentity(dataset_id=ds_id, dataset_version="dir_merged", logical_name=Path(source).name),
+                representation_type=ref.representation_type,
+                data=merged_data,
+                axes=ref.axes,
+                sampling_frequency=ref.sampling_frequency,
+                units=ref.units,
+                channels=ref.channels,
+                feature_names=ref.feature_names,
+                samples=merged_samples,
+                labels=merged_labels,
+                label_spec=ref.label_spec,
+                preprocessing_state=ref.preprocessing_state,
+                provenance=ref.provenance,
+                metadata={"directory_files": file_provs},
+            )
+            extra_meta = {"directory_files": file_provs}
 
         validation = dataset.validate()
         if not validation.valid:
@@ -124,11 +209,12 @@ class IngestionService:
         return IngestionResult(
             dataset=dataset,
             profile=profile,
-            reader_id=reader.reader_id,
-            adapter_id=adapter.adapter_id,
+            reader_id=rdr_id,
+            adapter_id=adp_id,
             mapping=effective_mapping,
             validation=validation,
             provenance=dataset.provenance,
             representation_detection=rep_det,
             warnings=validation.warnings,
+            metadata=extra_meta,
         )

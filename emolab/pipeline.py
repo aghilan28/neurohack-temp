@@ -17,7 +17,7 @@ from emolab.eval import (
     FoldEvaluationRecord,
     ModelEvaluationBundle,
 )
-from emolab.features import FeatureEngine
+from emolab.features import CovarianceValidationError, FeatureEngine
 from emolab.ingest import IngestionService, SemanticMapping
 from emolab.interpret import ExplanationResult, InterpretationEngine
 from emolab.models import (
@@ -49,7 +49,7 @@ class RunResult:
     explanation: Optional[ExplanationResult]
     report_artifact: ReportArtifact
     model_artifact_path: Path
-    predictions_path: Path
+    predictions_path: Optional[Path]
 
 
 class NeuroVisionPipeline:
@@ -106,11 +106,21 @@ class NeuroVisionPipeline:
         model_id = config.model.model_id
         spec = self.model_reg.get_spec(model_id)
         req_rep = spec.required_representation  # "tabular" | "covariance" | "tensor"
+        if "representation" in config.features.model_fields_set and config.features.representation != req_rep:
+            raise ModelCompatibilityError(
+                f"Configured features.representation={config.features.representation!r} is incompatible "
+                f"with model {model_id!r} (requires {req_rep!r})"
+            )
 
         has_cov = False
         cov_res = None
         if req_rep == "covariance":
             cov_res = self.feat_eng.extract_covariance(prepared_ds)
+            if not cov_res.valid:
+                raise CovarianceValidationError(
+                    f"Covariance matrices failed strict SPD validation for Riemannian routing at indices {cov_res.invalid_indices}",
+                    context={"invalid_indices": cov_res.invalid_indices},
+                )
             has_cov = cov_res.valid
             feat_ds = prepared_ds
         elif req_rep == "tabular":
@@ -157,22 +167,57 @@ class NeuroVisionPipeline:
         fold_records: list[FoldEvaluationRecord] = []
         last_res = None
 
+        all_groups = np.array([
+            str(s.subject_id.value) if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value else s.sample_id
+            for s in split_ds.samples
+        ]) if split_ds.samples else None
+
         for b in plan.manifest.folds:
             ctx = FoldContext(b, ledger=ledger, dataset_fingerprint=plan.manifest.dataset_fingerprint, config_fingerprint=cfg_fp)
             f_res = self.train_pipe.fit_predict(
                 X=X_model,
                 y=y_model,
                 fold_ctx=ctx,
-                cfg=FoldTrainingConfig(model_id=model_id, model_params=config.model.params),
+                cfg=FoldTrainingConfig(
+                    model_id=model_id,
+                    model_params=config.model.params,
+                    device=config.model.device,
+                    seed=config.evaluation.seed,
+                    max_train_seconds=config.model.max_train_seconds,
+                ),
                 representation=req_rep,
+                groups=all_groups,
             )
             last_res = f_res
-            gids = tuple(
-                split_ds.samples[idx].subject_id.value or split_ds.samples[idx].sample_id
-                if split_ds.samples[idx].subject_id.state in {FieldState.KNOWN, FieldState.DECLARED}
-                else split_ds.samples[idx].sample_id
-                for idx in f_res.test_indices
-            )
+            gids_list: list[str] = []
+            for idx in f_res.test_indices:
+                s = split_ds.samples[idx]
+                if not plan.permitted_claim.exploratory_only:
+                    if plan.manifest.protocol_id == "P02" and config.evaluation.group_key:
+                        gk = config.evaluation.group_key
+                        f_obj = getattr(s, gk)
+                        g_val = f_obj.value if f_obj.state in {FieldState.KNOWN, FieldState.DECLARED} else None
+                    elif plan.manifest.protocol_id == "P02" and s.group_id.state in {FieldState.KNOWN, FieldState.DECLARED}:
+                        g_val = s.group_id.value
+                    elif plan.manifest.protocol_id == "P08_STIMULUS_DISJOINT" or plan.manifest.protocol_id == "P08":
+                        g_val = s.stimulus_id.value if s.stimulus_id.state in {FieldState.KNOWN, FieldState.DECLARED} else None
+                    elif s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED}:
+                        g_val = s.subject_id.value
+                    else:
+                        g_val = None
+                    if not g_val:
+                        raise ValueError(
+                            f"Missing genuine group/subject identity on test sample {s.sample_id!r} "
+                            f"for non-exploratory protocol {plan.manifest.protocol_id}"
+                        )
+                    gids_list.append(str(g_val))
+                else:
+                    gids_list.append(
+                        str(s.subject_id.value)
+                        if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value
+                        else s.sample_id
+                    )
+            gids = tuple(gids_list)
             fold_records.append(FoldEvaluationRecord(
                 fold_id=f_res.fold_id,
                 sample_ids=f_res.test_sample_ids,
@@ -197,6 +242,7 @@ class NeuroVisionPipeline:
             permitted_claim=plan.permitted_claim,
             folds=tuple(fold_records),
             model_params=config.model.params,
+            is_repeated_split=(plan.manifest.protocol_id == "P05"),
         )
         summary = self.eval_eng.evaluate_bundle(bundle, seed=config.evaluation.seed)
 
@@ -211,13 +257,40 @@ class NeuroVisionPipeline:
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "config").mkdir(exist_ok=True)
         (run_dir / "splits").mkdir(exist_ok=True)
+        (run_dir / "preprocessing").mkdir(exist_ok=True)
         (run_dir / "config" / "resolved_config.json").write_text(
             json.dumps(serialize_config(config), indent=2), encoding="utf-8"
         )
         (run_dir / "splits" / "split_manifest.json").write_text(plan.manifest.to_json(), encoding="utf-8")
+        prep_payload = {
+            "dataset_id": split_ds.identity.dataset_id,
+            "dataset_fingerprint": plan.manifest.dataset_fingerprint,
+            "config_fingerprint": cfg_fp,
+            "powerline_hz": config.signal.powerline_hz,
+            "applied_steps": list(prep_res.provenance.transformation_history),
+            "planned_operations": [op.model_dump(mode="json") for op in prep_res.plan.operations],
+            "preprocessing_state": prepared_ds.preprocessing_state.model_dump(mode="json"),
+            "provenance": prep_res.provenance.model_dump(mode="json"),
+            "qc_report": prep_res.qc_report.model_dump(mode="json") if prep_res.qc_report is not None else None,
+        }
+        (run_dir / "preprocessing" / "qc_report.json").write_text(
+            json.dumps(prep_payload, indent=2, sort_keys=True), encoding="utf-8"
+        )
         (run_dir / "evaluation_bundle.json").write_text(bundle.model_dump_json(), encoding="utf-8")
 
         model_path = run_dir / "models" / f"{model_id}.joblib"
+        ch_names = tuple(c.original_label for c in prepared_ds.channels)
+        ch_types = tuple(c.channel_type for c in prepared_ds.channels)
+        sfreq_val = (
+            float(prepared_ds.sampling_frequency.value)
+            if prepared_ds.sampling_frequency.state in {FieldState.KNOWN, FieldState.DECLARED} and prepared_ds.sampling_frequency.value is not None
+            else None
+        )
+        units_val = (
+            str(prepared_ds.units.value)
+            if prepared_ds.units.state in {FieldState.KNOWN, FieldState.DECLARED} and prepared_ds.units.value is not None
+            else None
+        )
         save_model_artifact(
             model_path,
             model=last_res.fitted_model,
@@ -227,7 +300,18 @@ class NeuroVisionPipeline:
                 model_id=model_id,
                 family=spec.family,
                 representation=req_rep,
+                eeg_representation=prepared_ds.representation_type.value,
                 feature_names=feat_ds.feature_names,
+                channel_names=ch_names,
+                channel_types=ch_types,
+                sampling_frequency_hz=sfreq_val,
+                units=units_val,
+                preprocessing_config=config.preprocessing.model_dump(mode="json"),
+                feature_config=config.features.model_dump(mode="json"),
+                label_spec=split_ds.label_spec.model_dump(mode="json") if split_ds.label_spec else None,
+                class_names=class_names,
+                class_ids=split_ds.label_spec.class_ids if split_ds.label_spec else tuple(sorted(np.unique(y_model).tolist())),
+                model_params=config.model.params,
                 protocol_id=plan.manifest.protocol_id,
                 fold_id=last_res.fold_id,
                 dataset_fingerprint=plan.manifest.dataset_fingerprint,
@@ -235,14 +319,16 @@ class NeuroVisionPipeline:
             ),
         )
 
-        _, yp, ypr, sids, _ = bundle.pooled_arrays()
-        pred_path = self.pred_exp.export_csv(
-            run_dir / "predictions" / "oof_predictions.csv",
-            sample_ids=sids,
-            y_pred=yp,
-            class_names=class_names,
-            y_proba=ypr,
-        )
+        pred_path: Optional[Path] = None
+        if config.output.save_predictions:
+            _, yp, ypr, sids, _ = bundle.pooled_arrays()
+            pred_path = self.pred_exp.export_csv(
+                run_dir / "predictions" / "oof_predictions.csv",
+                sample_ids=sids,
+                y_pred=yp,
+                class_names=class_names,
+                y_proba=ypr,
+            )
         report_art = self.report_gen.write_run_reports(run_dir, summary, explanation=explanation)
 
         return RunResult(
@@ -264,30 +350,124 @@ class NeuroVisionPipeline:
         dataset: EEGDataset,
         *,
         out_csv: Optional[str | Path] = None,
+        expected_sha256: Optional[str] = None,
+        trusted_local: bool = True,
+        allow_legacy_v1: bool = False,
     ) -> dict[str, Any]:
-        """Run label-free inference using a persisted Phase 7/10 model artifact."""
-        bundle = load_model_artifact(model_artifact_path)
+        """Run reproducible label-free inference using a persisted v2 (or explicit v1) model artifact."""
+        bundle = load_model_artifact(
+            model_artifact_path,
+            expected_sha256=expected_sha256,
+            trusted_local=trusted_local,
+            allow_legacy_v1=allow_legacy_v1,
+        )
         model = bundle["model"]
         imputer = bundle.get("imputer")
         scaler = bundle.get("scaler")
         meta = bundle["metadata"]
+        art_ver = str(meta.get("artifact_version", "1.0.0"))
 
-        X = dataset.data
+        cur_ds = dataset
+        if art_ver == "2.0.0" and meta.get("eeg_representation") in {"continuous_eeg", "epoched_eeg"}:
+            exp_eeg_rep = meta["eeg_representation"]
+            if cur_ds.representation_type == RepresentationType.PRE_EXTRACTED_FEATURES:
+                raise ModelCompatibilityError(
+                    f"Model expects raw EEG ({exp_eeg_rep}) but received pre_extracted_features"
+                )
+            if cur_ds.representation_type == RepresentationType.CONTINUOUS_EEG and exp_eeg_rep != "continuous_eeg":
+                # Allow continuous_eeg to be windowed into epoched_eeg via saved feature_config
+                pass
+            elif cur_ds.representation_type.value != exp_eeg_rep:
+                raise ModelCompatibilityError(
+                    f"Representation mismatch: model expects {exp_eeg_rep!r}, got {cur_ds.representation_type.value!r}"
+                )
+
+            # Validate sampling frequency, units, and exact channel names & ordering
+            exp_sfreq = meta.get("sampling_frequency_hz")
+            if exp_sfreq is not None and cur_ds.sampling_frequency.state in {FieldState.KNOWN, FieldState.DECLARED}:
+                if float(cur_ds.sampling_frequency.value) != float(exp_sfreq):
+                    raise ModelCompatibilityError(
+                        f"Sampling frequency mismatch: model expects {exp_sfreq} Hz, got {cur_ds.sampling_frequency.value} Hz"
+                    )
+            exp_units = meta.get("units")
+            if exp_units is not None and cur_ds.units.state in {FieldState.KNOWN, FieldState.DECLARED}:
+                if str(cur_ds.units.value) != str(exp_units):
+                    raise ModelCompatibilityError(
+                        f"Physical units mismatch: model expects {exp_units!r}, got {cur_ds.units.value!r}"
+                    )
+            exp_chs = tuple(meta.get("channel_names") or ())
+            actual_chs = tuple(c.original_label for c in cur_ds.channels)
+            if exp_chs and actual_chs != exp_chs:
+                raise ModelCompatibilityError(
+                    f"Channel names/order mismatch: model expects {exp_chs}, got {actual_chs}"
+                )
+
+            # Replay training-time preprocessing & windowing
+            prep_cfg_dict = dict(meta.get("preprocessing_config") or {})
+            feat_cfg_dict = dict(meta.get("feature_config") or {})
+            replay_cfg = EmolabConfig.model_validate({
+                "signal": {"sfreq_hz": exp_sfreq, "units": exp_units},
+                "preprocessing": prep_cfg_dict,
+                "features": feat_cfg_dict,
+            })
+            win_cfg = None
+            if cur_ds.representation_type == RepresentationType.CONTINUOUS_EEG:
+                win_cfg = WindowingConfig(
+                    window_sec=replay_cfg.features.window_sec,
+                    overlap=replay_cfg.features.overlap,
+                )
+            cur_ds = self.prep_eng.run(
+                cur_ds,
+                replay_cfg,
+                profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
+                window_cfg=win_cfg,
+            ).dataset
+        elif art_ver == "2.0.0" and meta.get("eeg_representation") == "pre_extracted_features":
+            if cur_ds.representation_type != RepresentationType.PRE_EXTRACTED_FEATURES:
+                raise ModelCompatibilityError(
+                    f"Model expects pre_extracted_features, got {cur_ds.representation_type.value!r}"
+                )
+            replay_cfg = None
+        else:
+            replay_cfg = None
+
+        X = cur_ds.data
         if meta["representation"] == "tabular":
-            if dataset.representation_type != RepresentationType.PRE_EXTRACTED_FEATURES:
-                feat_ds, _ = self.feat_eng.extract_tabular(dataset)
+            if cur_ds.representation_type != RepresentationType.PRE_EXTRACTED_FEATURES:
+                feat_ds, _ = self.feat_eng.extract_tabular(cur_ds, config=replay_cfg)
                 X = feat_ds.data
+                actual_names = feat_ds.feature_names
+            else:
+                actual_names = cur_ds.feature_names
+            expected_names = tuple(meta.get("feature_names") or ())
+            if expected_names and actual_names:
+                if tuple(actual_names) != expected_names:
+                    raise ModelCompatibilityError(
+                        f"Feature schema/order mismatch: expected {expected_names}, got {tuple(actual_names)}"
+                    )
             if imputer is not None:
                 X = imputer.transform(X)
             if scaler is not None:
                 X = scaler.transform(X)
         elif meta["representation"] == "covariance":
-            X = self.feat_eng.extract_covariance(dataset).matrices
+            cov_res = self.feat_eng.extract_covariance(cur_ds)
+            if not cov_res.valid:
+                raise CovarianceValidationError(
+                    f"Prediction covariance matrices failed strict SPD validation at indices {cov_res.invalid_indices}"
+                )
+            X = cov_res.matrices
 
         y_pred = model.predict(X)
         y_proba = model.predict_proba(X) if model.spec.supports_proba else None
-        sids = tuple(s.sample_id for s in dataset.samples) if dataset.samples else tuple(f"sample_{i}" for i in range(X.shape[0]))
-        class_names = tuple(f"class_{c}" for c in model.classes_.tolist())
+        sids = tuple(s.sample_id for s in cur_ds.samples) if cur_ds.samples else tuple(f"sample_{i}" for i in range(X.shape[0]))
+        saved_cnames = tuple(meta.get("class_names") or ())
+        class_names = saved_cnames if saved_cnames else tuple(f"class_{c}" for c in model.classes_.tolist())
+        saved_cids = tuple(meta.get("class_ids") or ())
+        if saved_cnames and saved_cids and len(saved_cnames) == len(saved_cids):
+            id_to_name = dict(zip(saved_cids, saved_cnames))
+            decoded_labels = [id_to_name.get(int(v), str(v)) for v in y_pred.tolist()]
+        else:
+            decoded_labels = [class_names[int(v)] if 0 <= int(v) < len(class_names) else str(v) for v in y_pred.tolist()]
 
         if out_csv is not None:
             self.pred_exp.export_csv(out_csv, sample_ids=sids, y_pred=y_pred, class_names=class_names, y_proba=y_proba)
@@ -297,5 +477,6 @@ class NeuroVisionPipeline:
             "n_samples": len(sids),
             "sample_ids": sids,
             "y_pred": y_pred,
+            "decoded_labels": decoded_labels,
             "y_proba": y_proba,
         }

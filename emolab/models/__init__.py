@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .artifacts import ModelArtifactMetadata, load_model_artifact, save_model_artifact
+from .artifacts import ARTIFACT_VERSION_V2, ModelArtifactMetadata, load_model_artifact, save_model_artifact
 from .base import BaseEmotionModel, ModelRegistry, ModelSpec
 from .classical import (
     LogisticRegressionModel,
@@ -29,6 +29,7 @@ from .eligibility import (
     evaluate_model_eligibility,
 )
 from .exceptions import (
+    ArtifactSecurityError,
     ModelCompatibilityError,
     ModelError,
     ModelNotFittedError,
@@ -47,6 +48,8 @@ from .riemannian import (
 from .selection import ModelSelectionResult, select_best_model_nested
 
 __all__ = [
+    "ARTIFACT_VERSION_V2",
+    "ArtifactSecurityError",
     "BaseEmotionModel",
     "DLTrainingConfig",
     "DLTrainingResult",

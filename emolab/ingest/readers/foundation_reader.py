@@ -5,12 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from foundation.eeg_ingestion.ingestion import load_eeg as foundation_load_eeg
-from foundation.signal_processing.preprocessing.loader import (
-    RawSignalLoadError,
-    load_raw_signal as foundation_load_raw_signal,
-)
-
 from emolab.contracts import Field, ProvenanceRecord
 
 from ..exceptions import MalformedDatasetError, ReaderExecutionError
@@ -35,6 +29,17 @@ class FoundationContainerReader(BaseReader):
         return self._load(source, preload_signal=True)
 
     def _load(self, source: str | Path, *, preload_signal: bool) -> RawPayload:
+        try:
+            from foundation.eeg_ingestion.ingestion import load_eeg as foundation_load_eeg
+            from foundation.signal_processing.preprocessing.loader import (
+                RawSignalLoadError,
+                load_raw_signal as foundation_load_raw_signal,
+            )
+        except ImportError as exc:
+            raise ReaderExecutionError(
+                "Optional dependency 'mne' is required to read EEG container files (EDF/BDF/FIF/SET)",
+                context={"path": str(source), "reader": self.reader_id, "missing_dependency": "mne"},
+            ) from exc
         path = str(source)
         parsed = foundation_load_eeg(path)
         if not parsed.parse_ok or parsed.detected_format is None:

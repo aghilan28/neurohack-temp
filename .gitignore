@@ -22,6 +22,8 @@ runs/
 # Raw/processed EEG datasets (never commit datasets)
 data/
 datasets/
+!foundation/datasets/
+!foundation/datasets/**
 *.edf
 *.bdf
 *.fif

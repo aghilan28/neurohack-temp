@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from scipy.signal import butter, iirnotch
 
 from foundation.signal_processing.filtering.filters import FilteringEngine, FilteringError
 
@@ -64,6 +65,47 @@ def apply_filter(
     sfreq = _require_raw_eeg_and_sfreq(data, rep, sfreq_field)
     eng = FilteringEngine()
     arr = np.ascontiguousarray(data, dtype=np.float64)
+    nyq = sfreq / 2.0
+    n_samples = int(arr.shape[-1])
+
+    # Compute exact SciPy/FilteringEngine padding requirement and reject too-short signals
+    if operation == "bandpass":
+        if low_hz is None or high_hz is None:
+            raise FilteringValidationError("bandpass requires low_hz and high_hz")
+        if not (0 < low_hz < high_hz < nyq):
+            raise FilteringValidationError(f"bandpass requires 0 < low_hz < high_hz < Nyquist ({nyq})")
+        sos = butter(order, [low_hz / nyq, high_hz / nyq], btype="bandpass", output="sos")
+        req_padlen = 3 * sos.shape[0] * 2
+    elif operation in {"highpass", "lowpass"}:
+        if cutoff_hz is None:
+            raise FilteringValidationError(f"{operation} requires cutoff_hz")
+        if not (0 < cutoff_hz < nyq):
+            raise FilteringValidationError(f"{operation} requires 0 < cutoff_hz < Nyquist ({nyq})")
+        sos = butter(order, cutoff_hz / nyq, btype=operation, output="sos")
+        req_padlen = 3 * sos.shape[0] * 2
+    elif operation == "notch":
+        if freq_hz is None:
+            raise FilteringValidationError("notch requires freq_hz")
+        if not (0 < freq_hz < nyq):
+            raise FilteringValidationError(f"notch requires 0 < freq_hz < Nyquist ({nyq})")
+        b, a = iirnotch(freq_hz / nyq, quality)
+        req_padlen = 3 * max(len(a), len(b))
+    else:
+        raise FilteringValidationError(f"Unsupported filter operation: {operation!r}")
+
+    if n_samples <= req_padlen:
+        raise FilteringValidationError(
+            f"Signal length n_samples={n_samples} is too short for {operation} filter "
+            f"(min_required_samples={req_padlen + 1}, required_padlen={req_padlen}, order={order}, sfreq_hz={sfreq})",
+            context={
+                "operation": operation,
+                "n_samples": n_samples,
+                "min_required_samples": req_padlen + 1,
+                "required_padlen": req_padlen,
+                "order": order,
+                "sfreq_hz": sfreq,
+            },
+        )
 
     def _run_2d(x2d: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
         try:

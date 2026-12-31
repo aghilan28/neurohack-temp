@@ -4,27 +4,44 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neurohack-emolab"
-version = "0.1.0"
+version = "0.2.0rc1"
 description = "NeuroHack 2027 (BioGen) — Modular EEG Emotion-Classification Platform"
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "numpy==1.26.4",
-    "scipy==1.17.1",
-    "pandas==2.2.2",
-    "scikit-learn==1.6.1",
-    "mne==1.12.1",
-    "h5py==3.12.1",
-    "PyYAML==6.0.2",
-    "pydantic==2.7.4",
-    "joblib==1.4.2",
-    "matplotlib==3.11.2",
+    "numpy>=1.26,<3.0",
+    "scipy>=1.11,<2.0",
+    "pandas>=2.2,<3.1",
+    "scikit-learn>=1.5,<1.7",
+    "h5py>=3.10,<4.0",
+    "PyYAML>=6.0,<7.0",
+    "pydantic>=2.7,<3.0",
+    "joblib>=1.4,<2.0",
+    "matplotlib>=3.8,<4.0",
 ]
 
 [project.optional-dependencies]
-dev = [
-    "pytest==9.0.3",
-    "ruff==0.9.6",
+eeg = [
+    "mne>=1.6,<1.14",
 ]
+dl = [
+    "torch>=2.2,<3.0",
+]
+xgb = [
+    "xgboost>=2.0,<3.0",
+]
+dev = [
+    "pytest>=8.0,<10.0",
+    "ruff>=0.8,<1.0",
+]
+all = [
+    "mne>=1.6,<1.14",
+    "torch>=2.2,<3.0",
+    "xgboost>=2.0,<3.0",
+]
+
+[project.scripts]
+emolab = "emolab.cli.commands:main"
 
 [tool.setuptools]
 packages = { find = { include = ["foundation*", "emolab*"] } }

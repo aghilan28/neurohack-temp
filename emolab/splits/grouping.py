@@ -30,11 +30,32 @@ def _extract_key(sample: SampleRef, key_name: str) -> Optional[str]:
         f = sample.stimulus_id
     elif key_name == "window_id":
         f = sample.window_id
+    elif key_name == "group_id":
+        f = sample.group_id
     else:
         return None
     if f.state in {FieldState.KNOWN, FieldState.DECLARED} and f.value is not None:
         return str(f.value)
     return None
+
+
+def resolve_axis_values(dataset: EEGDataset, key_name: str) -> tuple[str, ...]:
+    """Resolve a single verified identity axis across all samples, or raise ``SplitEligibilityError``."""
+    n_obs = dataset.data.shape[0]
+    if not dataset.samples or len(dataset.samples) != n_obs:
+        raise SplitEligibilityError(
+            f"Dataset must provide SampleRef metadata matching n_obs={n_obs} for axis {key_name!r}"
+        )
+    vals: list[str] = []
+    for idx, s in enumerate(dataset.samples):
+        val = _extract_key(s, key_name)
+        if val is None:
+            raise SplitEligibilityError(
+                f"Missing or unverified identity axis {key_name!r} on sample {s.sample_id!r} (index {idx})",
+                context={"sample_id": s.sample_id, "missing_key": key_name},
+            )
+        vals.append(val)
+    return tuple(vals)
 
 
 def resolve_groups(

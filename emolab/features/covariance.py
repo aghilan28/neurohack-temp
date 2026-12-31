@@ -42,6 +42,8 @@ class CovarianceResult:
     samples: tuple[SampleRef, ...]
     dataset_id: str
     valid: bool
+    riemannian_usable: bool = False
+    invalid_indices: tuple[int, ...] = ()
 
 
 def _validate_spd(mat: np.ndarray, cond_threshold: float) -> tuple[SPDValidationStatus, float, float]:
@@ -52,9 +54,11 @@ def _validate_spd(mat: np.ndarray, cond_threshold: float) -> tuple[SPDValidation
     eigvals = np.linalg.eigvalsh(0.5 * (mat + mat.T))
     min_ev = float(np.min(eigvals))
     max_ev = float(np.max(eigvals))
-    if min_ev < -1e-10:
+    neg_tol = max(1e-18, 1e-10 * max(0.0, max_ev))
+    pos_tol = max(1e-18, 1e-12 * max(0.0, max_ev))
+    if min_ev < -neg_tol:
         return SPDValidationStatus.INVALID, min_ev, float("inf")
-    if min_ev <= 1e-12:
+    if min_ev <= pos_tol or max_ev <= 0.0:
         return SPDValidationStatus.POSITIVE_SEMIDEFINITE, min_ev, float("inf")
     cond = max_ev / min_ev
     if cond > cond_threshold:
@@ -122,7 +126,8 @@ class CovarianceExtractor:
             min_evs.append(min_ev)
             conds.append(cond)
 
-        valid = all(s != SPDValidationStatus.INVALID for s in statuses)
+        bad_idx = tuple(i for i, s in enumerate(statuses) if s != SPDValidationStatus.POSITIVE_DEFINITE)
+        is_strict_spd = len(bad_idx) == 0
         return CovarianceResult(
             matrices=np.stack(mats, axis=0),
             channel_names=ch_names,
@@ -133,5 +138,7 @@ class CovarianceExtractor:
             condition_numbers=tuple(conds),
             samples=dataset.samples,
             dataset_id=dataset.identity.dataset_id,
-            valid=valid,
+            valid=is_strict_spd,
+            riemannian_usable=is_strict_spd,
+            invalid_indices=bad_idx,
         )

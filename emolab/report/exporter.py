@@ -33,6 +33,7 @@ class PredictionExporter:
         class_names: tuple[str, ...],
         y_proba: Optional[np.ndarray] = None,
         schema: Optional[SubmissionSchema] = None,
+        overwrite: bool = False,
     ) -> Path:
         sc = schema or SubmissionSchema()
         if len(sample_ids) != len(y_pred):
@@ -41,6 +42,8 @@ class PredictionExporter:
             raise ValueError(f"y_proba shape {y_proba.shape} != ({len(sample_ids)}, {len(class_names)})")
 
         target = Path(path)
+        if target.exists() and not overwrite:
+            raise FileExistsError(f"Prediction file already exists (refusing silent overwrite): {target}")
         target.parent.mkdir(parents=True, exist_ok=True)
         headers = [sc.id_column, sc.prediction_column]
         if sc.include_probabilities and y_proba is not None:
@@ -71,10 +74,13 @@ class PredictionExporter:
         model_id: str,
         dataset_id: str,
         y_proba: Optional[np.ndarray] = None,
+        overwrite: bool = False,
     ) -> Path:
         if len(sample_ids) != len(y_pred):
             raise ValueError(f"sample_ids ({len(sample_ids)}) != y_pred ({len(y_pred)})")
         target = Path(path)
+        if target.exists() and not overwrite:
+            raise FileExistsError(f"Prediction file already exists (refusing silent overwrite): {target}")
         target.parent.mkdir(parents=True, exist_ok=True)
         records = []
         for i, sid in enumerate(sample_ids):

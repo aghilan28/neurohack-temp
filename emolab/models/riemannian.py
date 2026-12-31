@@ -23,14 +23,16 @@ def validate_spd_batch(X: np.ndarray, *, atol: float = 1e-10) -> np.ndarray:
         raise RiemannianNumericalError(
             f"Expected (N, C, C) covariance tensor, got shape {getattr(X, 'shape', None)}"
         )
-    if not np.isfinite(X).all():
-        raise RiemannianNumericalError("Covariance matrices contain NaN or Inf")
     for i in range(X.shape[0]):
         m = X[i]
+        if not np.isfinite(m).all():
+            raise RiemannianNumericalError(f"Covariance matrix at index {i} contains NaN or Inf")
         if not np.allclose(m, m.T, atol=atol):
             raise RiemannianNumericalError(f"Covariance matrix at index {i} is not symmetric")
         eigvals = np.linalg.eigvalsh(0.5 * (m + m.T))
-        if np.min(eigvals) <= _EIG_FLOOR:
+        max_ev = float(np.max(eigvals))
+        pos_tol = max(1e-18, 1e-12 * max(0.0, max_ev))
+        if np.min(eigvals) <= pos_tol or max_ev <= 0.0:
             raise RiemannianNumericalError(
                 f"Covariance matrix at index {i} is not strictly positive definite (min_eig={np.min(eigvals):.3e})"
             )
@@ -111,6 +113,11 @@ class RiemannianMDMModel(BaseEmotionModel):
 
     def _distances(self, X: np.ndarray) -> np.ndarray:
         validate_spd_batch(X)
+        expected_c = next(iter(self._class_means.values())).shape[0]
+        if X.shape[1] != expected_c:
+            raise ModelValidationError(
+                f"Covariance channel dimension mismatch: expected ({expected_c}, {expected_c}), got {X.shape[1:]}"
+            )
         dists = np.zeros((X.shape[0], len(self._classes)), dtype=np.float64)
         for i in range(X.shape[0]):
             for j, c in enumerate(self._classes):
@@ -168,10 +175,20 @@ class RiemannianTangentSpaceModel(BaseEmotionModel):
         if not self._fitted or self._ref is None:
             raise ModelNotFittedError("L6_TS is not fitted")
         validate_spd_batch(X)
+        if X.shape[1] != self._ref.shape[0]:
+            raise ModelValidationError(
+                f"Covariance channel dimension mismatch: expected ({self._ref.shape[0]}, {self._ref.shape[0]}), got {X.shape[1:]}"
+            )
         return np.asarray(self._clf.predict(_tangent_map(X, self._ref)))
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         if not self._fitted or self._ref is None:
             raise ModelNotFittedError("L6_TS is not fitted")
+        validate_spd_batch(X)
+        if X.shape[1] != self._ref.shape[0]:
+            raise ModelValidationError(
+                f"Covariance channel dimension mismatch: expected ({self._ref.shape[0]}, {self._ref.shape[0]}), got {X.shape[1:]}"
+            )
+        return np.asarray(self._clf.predict_proba(_tangent_map(X, self._ref)))
         validate_spd_batch(X)
         return np.asarray(self._clf.predict_proba(_tangent_map(X, self._ref)), dtype=np.float64)

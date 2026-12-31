@@ -71,6 +71,7 @@ class SampleRef(BaseModel):
     trial_id: Field[str]
     stimulus_id: Field[str] = Field.not_applicable("stimulus_id not supplied")
     window_id: Field[str] = Field.not_applicable("window_id not supplied")
+    group_id: Field[str] = Field.not_applicable("group_id not supplied")
 
     @property
     def composite_trial_key(self) -> Optional[tuple[Optional[str], Optional[str], Optional[str]]]:

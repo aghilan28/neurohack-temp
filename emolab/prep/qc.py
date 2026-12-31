@@ -199,6 +199,28 @@ class QualityControlEngine:
                     affected_identities=flat_ep,
                 ))
 
+                ep_ch_stds = np.nanstd(arr, axis=2)  # (n_epochs, n_channels)
+                flat_ep_ch: list[str] = []
+                for ep_i in range(ep_ch_stds.shape[0]):
+                    for ch_i in range(ep_ch_stds.shape[1]):
+                        if ep_ch_stds[ep_i, ch_i] <= self.flat_std_threshold:
+                            ch_lbl = dataset.channels[ch_i].original_label if ch_i < len(dataset.channels) else f"ch{ch_i}"
+                            flat_ep_ch.append(f"epoch_{ep_i}:{ch_lbl}")
+                checks.append(QCResult(
+                    check_id="QC_FLAT_EPOCH_CHANNELS",
+                    scope="epoch",
+                    status=QCStatus.WARNING if flat_ep_ch else QCStatus.PASS,
+                    severity=QCSeverity.WARNING if flat_ep_ch else QCSeverity.INFO,
+                    observed_summary=len(flat_ep_ch),
+                    threshold=self.flat_std_threshold,
+                    explanation=(
+                        f"{len(flat_ep_ch)} flat epoch-channel pair(s): {flat_ep_ch[:10]}"
+                        if flat_ep_ch else "No per-epoch flat channels"
+                    ),
+                    affected_identities=tuple(flat_ep_ch),
+                    recommended_action="Interpolate or exclude affected epoch-channel pairs" if flat_ep_ch else "None",
+                ))
+
         has_fail = any(c.status == QCStatus.FAIL for c in checks)
         has_warn = any(c.status == QCStatus.WARNING for c in checks)
         overall = QCStatus.FAIL if has_fail else (QCStatus.WARNING if has_warn else QCStatus.PASS)

@@ -7,11 +7,28 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from emolab.config import load_config
+from emolab.config import EmolabConfig, load_config
 from emolab.eval import EvaluationEngine, ModelEvaluationBundle, compare_models
 from emolab.ingest import IngestionService, SemanticMapping
+from emolab.models import load_model_artifact
 from emolab.pipeline import NeuroVisionPipeline
 from emolab.report import PredictionExporter, ReportGenerator
+
+
+def _mapping_from_config(cfg: EmolabConfig) -> SemanticMapping:
+    return SemanticMapping(
+        subject_field=cfg.metadata.subject_field,
+        session_field=cfg.metadata.session_field,
+        trial_field=cfg.metadata.trial_field,
+        stimulus_field=cfg.metadata.stimulus_field,
+        group_field=cfg.metadata.group_field,
+        label_field=cfg.labels.target_field,
+        label_mapping=cfg.labels.mapping,
+        class_names=cfg.labels.class_names,
+        sampling_frequency_hz=cfg.signal.sfreq_hz,
+        units=cfg.signal.units,
+        channel_labels=cfg.signal.channels,
+    )
 
 
 def _load_bundle(run_dir: Path) -> ModelEvaluationBundle:
@@ -34,18 +51,7 @@ def cmd_validate(config_path: str | Path) -> dict:
 
 def cmd_run(config_path: str | Path, *, run_id: Optional[str] = None) -> dict:
     cfg = load_config(config_path, require_dataset_path=True)
-    mapping = SemanticMapping(
-        subject_field=cfg.metadata.subject_field,
-        session_field=cfg.metadata.session_field,
-        trial_field=cfg.metadata.trial_field,
-        stimulus_field=cfg.metadata.stimulus_field,
-        label_field=cfg.labels.target_field,
-        label_mapping=cfg.labels.mapping,
-        class_names=cfg.labels.class_names,
-        sampling_frequency_hz=cfg.signal.sfreq_hz,
-        units=cfg.signal.units,
-        channel_labels=cfg.signal.channels,
-    )
+    mapping = _mapping_from_config(cfg)
     res = NeuroVisionPipeline().run(cfg, mapping=mapping, run_id=run_id)
     return {
         "run_id": res.run_id,
@@ -62,14 +68,33 @@ def cmd_predict(
     *,
     config_path: Optional[str | Path] = None,
     out_csv: Optional[str | Path] = None,
+    trusted_sha256: Optional[str] = None,
+    allow_untrusted_artifact: bool = False,
 ) -> dict:
     cfg = load_config(config_path) if config_path else None
-    ing = IngestionService().ingest(dataset_path, config=cfg)
-    out = NeuroVisionPipeline().predict(model_path, ing.dataset, out_csv=out_csv)
+    meta = load_model_artifact(
+        model_path,
+        expected_sha256=trusted_sha256,
+        trusted_local=allow_untrusted_artifact,
+    ).get("metadata", {})
+    if cfg is not None:
+        mapping = _mapping_from_config(cfg)
+    else:
+        fnames = tuple(meta.get("feature_names") or ())
+        mapping = SemanticMapping(feature_columns=fnames) if fnames else None
+    ing = IngestionService().ingest(dataset_path, config=cfg, mapping=mapping)
+    out = NeuroVisionPipeline().predict(
+        model_path,
+        ing.dataset,
+        out_csv=out_csv,
+        expected_sha256=trusted_sha256,
+        trusted_local=allow_untrusted_artifact,
+    )
     return {
         "model_id": out["model_id"],
         "n_samples": out["n_samples"],
         "predictions": out["y_pred"].tolist(),
+        "decoded_labels": out["decoded_labels"],
     }
 
 
@@ -144,6 +169,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_pred.add_argument("dataset_path")
     p_pred.add_argument("--config", default=None)
     p_pred.add_argument("--out", default=None)
+    p_pred.add_argument("--trusted-sha256", default=None)
+    p_pred.add_argument("--allow-untrusted-artifact", action="store_true")
 
     p_eval = sub.add_parser("evaluate", help="Evaluate a saved run directory")
     p_eval.add_argument("run_dir")
@@ -175,7 +202,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         elif args.command == "run":
             print(json.dumps(cmd_run(args.config_path, run_id=args.run_id), indent=2))
         elif args.command == "predict":
-            print(json.dumps(cmd_predict(args.model_path, args.dataset_path, config_path=args.config, out_csv=args.out), indent=2))
+            print(json.dumps(cmd_predict(
+                args.model_path,
+                args.dataset_path,
+                config_path=args.config,
+                out_csv=args.out,
+                trusted_sha256=args.trusted_sha256,
+                allow_untrusted_artifact=args.allow_untrusted_artifact,
+            ), indent=2))
         elif args.command == "evaluate":
             print(json.dumps(cmd_evaluate(args.run_dir, n_boot=args.n_boot, n_permutations=args.n_permutations), indent=2))
         elif args.command == "compare":

@@ -12,6 +12,7 @@ from .boundary import SplitBoundary
 from .context import FoldContext
 from .exceptions import LeakageError, SplitEligibilityError
 from .grouping import resolve_groups
+from .leakage import run_leakage_checks
 
 
 class NestedSplitPlan(BaseModel):
@@ -35,6 +36,7 @@ def generate_inner_folds(
         raise SplitEligibilityError("Labels required for nested inner fold generation")
 
     outer_tr = np.asarray(outer_ctx.boundary.train_indices, dtype=int)
+    outer_tr_set = set(int(i) for i in outer_tr)
     outer_te_set = set(outer_ctx.boundary.test_indices)
     keys = outer_ctx.boundary.enforced_disjoint_keys
     grp = resolve_groups(dataset, keys)
@@ -55,9 +57,11 @@ def generate_inner_folds(
     for idx, (in_tr_rel, in_val_rel) in enumerate(raw_inner):
         abs_tr = tuple(int(outer_tr[i]) for i in in_tr_rel)
         abs_val = tuple(int(outer_tr[i]) for i in in_val_rel)
+        if not set(abs_tr).issubset(outer_tr_set) or not set(abs_val).issubset(outer_tr_set):
+            raise LeakageError("Nested inner fold indices must be strictly contained within outer train_indices")
         if set(abs_tr) & outer_te_set or set(abs_val) & outer_te_set:
             raise LeakageError("Nested inner fold accessed outer test indices")
-        inner_bounds.append(SplitBoundary(
+        ib = SplitBoundary(
             experiment_id=outer_ctx.boundary.experiment_id,
             protocol_id=f"{outer_ctx.boundary.protocol_id}_inner",
             fold_id=idx,
@@ -68,6 +72,8 @@ def generate_inner_folds(
             enforced_disjoint_keys=keys,
             parent_isolation_enforced=outer_ctx.boundary.parent_isolation_enforced,
             validated=True,
-        ))
+        )
+        run_leakage_checks(dataset, ib, grp, raise_on_violation=True)
+        inner_bounds.append(ib)
 
     return NestedSplitPlan(outer_fold_id=outer_ctx.boundary.fold_id, inner_boundaries=tuple(inner_bounds))

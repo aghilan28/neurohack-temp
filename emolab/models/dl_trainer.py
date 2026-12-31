@@ -31,20 +31,25 @@ class PyTorchTrainer:
         y: np.ndarray,
         fold_ctx: FoldContext,
         cfg: Optional[DLTrainingConfig] = None,
+        groups: Optional[np.ndarray] = None,
+        max_train_seconds: Optional[float] = None,
     ) -> DLTrainingResult:
         if not TORCH_AVAILABLE:
             raise ModelUnavailableError("PyTorch ('torch') is not installed in .venv")
         import torch
         import torch.nn as nn
+        from sklearn.model_selection import GroupShuffleSplit, StratifiedShuffleSplit
         from torch.utils.data import DataLoader, TensorDataset
 
         t0 = time.perf_counter()
         tcfg = cfg or DLTrainingConfig()
         validate_dl_tensor_and_labels(X, y)
 
+        if tcfg.device == "cuda" and not torch.cuda.is_available():
+            raise TrainingError("device='cuda' requested but CUDA is not available")
         torch.manual_seed(tcfg.seed + fold_ctx.boundary.fold_id)
         np.random.seed(tcfg.seed + fold_ctx.boundary.fold_id)
-        device = torch.device("cuda" if (tcfg.device == "auto" and torch.cuda.is_available()) else "cpu")
+        device = torch.device("cuda" if (tcfg.device in {"cuda", "auto"} and torch.cuda.is_available()) else "cpu")
 
         with fold_ctx.guard_fit(
             X, y, component_name=model.spec.model_id, operation_category=OperationCategory.MODEL_FIT
@@ -55,13 +60,23 @@ class PyTorchTrainer:
             if n_tr < 4:
                 raise TrainingError(f"Insufficient training samples ({n_tr}) for DL train/val split")
 
-            # Inner validation split strictly inside train_indices (never touches outer test)
-            rng = np.random.default_rng(tcfg.seed + fold_ctx.boundary.fold_id)
-            perm = rng.permutation(n_tr)
-            n_val = max(1, int(round(tcfg.val_fraction * n_tr)))
-            val_idx, tr_idx = perm[:n_val], perm[n_val:]
+            # Group-aware inner validation split strictly inside train_indices
+            tr_groups = groups[list(fold_ctx.boundary.train_indices)] if groups is not None else None
+            if tr_groups is not None and len(set(tr_groups.tolist())) >= 2:
+                gss = GroupShuffleSplit(n_splits=1, test_size=tcfg.val_fraction, random_state=tcfg.seed + fold_ctx.boundary.fold_id)
+                tr_idx, val_idx = next(gss.split(X_tr_all, y_tr_all, tr_groups))
+            elif np.unique(y_tr_all).size >= 2 and all(np.sum(y_tr_all == c) >= 2 for c in np.unique(y_tr_all)):
+                sss = StratifiedShuffleSplit(n_splits=1, test_size=tcfg.val_fraction, random_state=tcfg.seed + fold_ctx.boundary.fold_id)
+                tr_idx, val_idx = next(sss.split(X_tr_all, y_tr_all))
+            else:
+                rng = np.random.default_rng(tcfg.seed + fold_ctx.boundary.fold_id)
+                perm = rng.permutation(n_tr)
+                n_val = max(1, int(round(tcfg.val_fraction * n_tr)))
+                val_idx, tr_idx = perm[:n_val], perm[n_val:]
 
-            model.fit(X_tr_all[tr_idx], y_tr_all[tr_idx])
+            model.init_module(X_tr_all[tr_idx], y_tr_all[tr_idx])
+            y_tr_enc = model.encode_labels(y_tr_all[tr_idx])
+            y_val_enc = model.encode_labels(y_tr_all[val_idx])
             net = model._module.to(device)
 
             def _to_4d(arr: np.ndarray) -> torch.Tensor:
@@ -69,12 +84,12 @@ class PyTorchTrainer:
                 return torch.from_numpy(np.ascontiguousarray(a, dtype=np.float32))
 
             tr_loader = DataLoader(
-                TensorDataset(_to_4d(X_tr_all[tr_idx]), torch.from_numpy(y_tr_all[tr_idx].astype(np.int64))),
+                TensorDataset(_to_4d(X_tr_all[tr_idx]), torch.from_numpy(y_tr_enc)),
                 batch_size=tcfg.batch_size,
                 shuffle=True,
             )
             X_val_t = _to_4d(X_tr_all[val_idx]).to(device)
-            y_val_t = torch.from_numpy(y_tr_all[val_idx].astype(np.int64)).to(device)
+            y_val_t = torch.from_numpy(y_val_enc).to(device)
 
             opt_cls = {"adamw": torch.optim.AdamW, "adam": torch.optim.Adam, "sgd": torch.optim.SGD}[tcfg.optimizer.lower()]
             optimizer = opt_cls(net.parameters(), lr=tcfg.learning_rate, weight_decay=tcfg.weight_decay)
@@ -115,9 +130,13 @@ class PyTorchTrainer:
                     if patience_left <= 0:
                         stop_reason = "early_stopping"
                         break
+                if max_train_seconds is not None and (time.perf_counter() - t0) > max_train_seconds:
+                    stop_reason = "max_train_seconds"
+                    break
 
             if best_state is not None:
                 net.load_state_dict(best_state)
+            model._fitted = True
 
             ckpt_path_str: Optional[str] = None
             if tcfg.checkpoint_dir is not None:

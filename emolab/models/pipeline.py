@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from typing import Any, Optional
 
 import numpy as np
@@ -13,6 +14,8 @@ from sklearn.preprocessing import StandardScaler
 from emolab.splits import FoldContext, OperationCategory
 
 from .base import BaseEmotionModel, ModelRegistry
+from .dl_contracts import DLTrainingConfig
+from .dl_trainer import PyTorchTrainer
 from .registry import create_default_model_registry
 
 
@@ -23,6 +26,9 @@ class FoldTrainingConfig(BaseModel):
     model_params: dict[str, Any] = {}
     impute_missing: bool = True
     scale_features: bool = True
+    device: str = "cpu"
+    seed: int = 42
+    max_train_seconds: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +45,8 @@ class FoldPredictionResult:
     fitted_imputer: Optional[SimpleImputer]
     fitted_scaler: Optional[StandardScaler]
     fit_ledger_entries: int
+    training_seconds: float = 0.0
+    time_budget_exceeded: bool = False
 
 
 class FoldTrainingPipeline:
@@ -55,7 +63,9 @@ class FoldTrainingPipeline:
         fold_ctx: FoldContext,
         cfg: FoldTrainingConfig,
         representation: str = "tabular",
+        groups: Optional[np.ndarray] = None,
     ) -> FoldPredictionResult:
+        t0 = time.perf_counter()
         self.registry.check_compatibility(cfg.model_id, representation)
         model = self.registry.create(cfg.model_id, **cfg.model_params)
 
@@ -94,6 +104,21 @@ class FoldTrainingPipeline:
                 X, y, component_name=cfg.model_id, operation_category=OperationCategory.MODEL_FIT
             ) as g:
                 model.fit(X_tr_final, g.y_train)
+        elif representation == "tensor":
+            dl_cfg = DLTrainingConfig(
+                device=cfg.device,
+                seed=cfg.seed,
+                **{k: v for k, v in cfg.model_params.items() if k in DLTrainingConfig.model_fields},
+            )
+            PyTorchTrainer().train_fold(
+                model=model,
+                X=X,
+                y=y,
+                fold_ctx=fold_ctx,
+                cfg=dl_cfg,
+                groups=groups,
+                max_train_seconds=cfg.max_train_seconds,
+            )
         else:
             # Covariance / SPD representation: no tabular imputer/scaler
             with fold_ctx.guard_fit(
@@ -108,6 +133,8 @@ class FoldTrainingPipeline:
             fold_ctx.boundary.fold_id,
             required_components=(cfg.model_id,),
         )
+        elapsed = time.perf_counter() - t0
+        exceeded = bool(cfg.max_train_seconds is not None and elapsed > cfg.max_train_seconds)
 
         return FoldPredictionResult(
             fold_id=fold_ctx.boundary.fold_id,
@@ -122,4 +149,6 @@ class FoldTrainingPipeline:
             fitted_imputer=imputer,
             fitted_scaler=scaler,
             fit_ledger_entries=len(fold_ctx.ledger.entries_for_fold(fold_ctx.boundary.fold_id)),
+            training_seconds=elapsed,
+            time_budget_exceeded=exceeded,
         )

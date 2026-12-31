@@ -1,28 +1,48 @@
 # NeuroHack 2027 (emolab) Run Configuration Template
-# Unknown competition-specific values MUST remain "UNKNOWN" until verified at intake.
+# Strictly conforms to emolab.config.schema.EmolabConfig (extra="forbid").
+# Set dataset.path and metadata/labels mappings to match your dataset before running.
+
+project:
+  name: "NeuroHack-2027"
+  track: "BioGen"
+  runs_dir: "runs"
+  log_level: "INFO"
 
 dataset:
-  path: "UNKNOWN"
-  format_hint: "UNKNOWN"          # EDF | EDF+ | BDF | BDF+ | FIF | SET | NPZ | CSV | MAT
-  schema_hints_path: null
+  path: null                      # Set to dataset path before `emolab run` / `emolab validate`
+  dataset_id: "unspecified"
+  representation: null            # null | "continuous_eeg" | "epoched_eeg" | "pre_extracted_features"
+  adapter_id: null
 
-declarations:
-  label_map: {}                   # e.g. {"0": "low_valence", "1": "high_valence"}
-  channel_map: {}                 # optional raw -> canonical 10-20 mapping
-  sfreq_hz: "UNKNOWN"
-  units: "UNKNOWN"                # V | uV | mV
-  powerline_hz: 50.0              # IIT Madras / India grid default; override if 60.0
+metadata:
+  subject_field: null
+  session_field: null
+  trial_field: null
+  stimulus_field: null
+  group_field: null
+  sample_field: null
+  window_field: null
 
-competition_mandates:
-  mandated_protocol: null         # P01..P10 or null for adaptive selection
-  mandated_metric: "macro_f1"     # macro_f1 | balanced_accuracy | accuracy
-  external_data_allowed: "UNKNOWN"
-  internet_allowed: false
+labels:
+  target_field: null
+  task_type: "multiclass_classification"
+  mapping: {}                     # e.g. {"0": 0, "1": 1}
+  class_names: []
+  missing_policy: "error"         # error | drop | mask
+
+signal:
+  sfreq_hz: null                  # Set positive float if container/array lacks sfreq
+  units: null                     # V | uV | mV
+  channels: []
+  powerline_hz: 50.0              # IIT Madras / India grid default; set 60.0 or null to override
 
 preprocessing:
+  policy: "conditional"           # conditional | skip | force_raw
   band_hz: [0.5, 45.0]
+  notch_hz: null                  # null uses signal.powerline_hz when applicable
   reference: null                 # null | "average"
-  short_recording_policy: "error" # error | skip_with_log
+  resample_hz: null
+  qc_enabled: true
 
 features:
   families: ["rbp", "de", "hjorth", "spec_ent", "ratios", "moments"]
@@ -34,21 +54,22 @@ features:
     gamma: [30.0, 45.0]
   window_sec: 4.0
   overlap: 0.5
-  include_asymmetry: false
-  include_wavelets: false
-  cache_enabled: true
+  representation: "tabular"
 
-models:
-  enabled: ["L0", "L1", "L2", "L3", "L4", "L5"]
-  selection_metric: "macro_f1"
-  max_train_seconds_per_fold: 60.0
-
-compute:
+evaluation:
+  protocol_id: null               # P01..P10 or null for adaptive selection
+  group_key: null
+  n_splits: 5
   seed: 42
-  n_jobs: 1
+
+model:
+  model_id: "L1_LOGREG"
+  params: {}
+  max_train_seconds: 60.0
   device: "cpu"
 
-reporting:
+output:
+  runs_dir: null
+  save_predictions: true
   generate_figures: true
-  n_bootstrap: 1000
-  n_permutations: 0
+  submission_format: null

@@ -66,6 +66,7 @@ class ModelEvaluationBundle(BaseModel):
     permitted_claim: PermittedClaim
     folds: tuple[FoldEvaluationRecord, ...]
     model_params: dict[str, Any] = {}
+    is_repeated_split: bool = False
 
     @model_validator(mode="after")
     def _validate_folds(self) -> "ModelEvaluationBundle":
@@ -73,12 +74,22 @@ class ModelEvaluationBundle(BaseModel):
             raise MetricValidationError("ModelEvaluationBundle requires at least 1 fold")
         return self
 
+    @property
+    def has_repeated_samples(self) -> bool:
+        sids = [s for f in self.folds for s in f.sample_ids]
+        return len(sids) != len(set(sids))
+
     def pooled_arrays(self) -> tuple[np.ndarray, np.ndarray, Optional[np.ndarray], tuple[str, ...], tuple[str, ...]]:
-        """Return pooled out-of-fold ``(y_true, y_pred, y_proba, sample_ids, group_ids)``."""
+        """Return concatenated fold ``(y_true, y_pred, y_proba, sample_ids, group_ids)``."""
         yt = np.concatenate([f.y_true for f in self.folds])
         yp = np.concatenate([f.y_pred for f in self.folds])
         has_proba = all(f.y_proba is not None for f in self.folds)
         ypr = np.vstack([f.y_proba for f in self.folds]) if has_proba else None
         sids = tuple(s for f in self.folds for s in f.sample_ids)
+        if not self.permitted_claim.exploratory_only and any(not f.group_ids for f in self.folds):
+            raise MetricValidationError(
+                "Genuine group_ids are required on every fold for non-exploratory evaluation; "
+                "cannot fabricate groups from sample_ids"
+            )
         gids = tuple(g for f in self.folds for g in (f.group_ids if f.group_ids else f.sample_ids))
         return yt, yp, ypr, sids, gids

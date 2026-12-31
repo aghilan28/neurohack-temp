@@ -8,7 +8,7 @@ import numpy as np
 
 from .base import BaseEmotionModel, ModelSpec
 from .dl_contracts import TORCH_AVAILABLE, validate_dl_tensor_and_labels
-from .exceptions import ModelNotFittedError, ModelUnavailableError
+from .exceptions import ModelNotFittedError, ModelUnavailableError, ModelValidationError
 
 if TORCH_AVAILABLE:
     import torch
@@ -139,14 +139,49 @@ class _BaseTorchModel(BaseEmotionModel):
         self._module: Optional[Any] = None
         self._n_channels: Optional[int] = None
         self._n_timepoints: Optional[int] = None
+        self._label_to_idx: dict[Any, int] = {}
+        self._idx_to_label: tuple[Any, ...] = ()
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "_BaseTorchModel":
+    def init_module(self, X: np.ndarray, y: np.ndarray) -> None:
+        """Validate tensor/labels, build contiguous 0..K-1 label map, and initialize module (not yet fitted)."""
         _, n_ch, n_t = validate_dl_tensor_and_labels(X, y)
         classes = np.unique(y)
         self._classes = classes
+        self._idx_to_label = tuple(classes.tolist())
+        self._label_to_idx = {lbl: idx for idx, lbl in enumerate(self._idx_to_label)}
         self._n_channels = n_ch
         self._n_timepoints = n_t
         self._module = self._module_cls(n_ch, n_t, len(classes), **self._params)
+        self._fitted = False
+
+    def encode_labels(self, y: np.ndarray) -> np.ndarray:
+        if not self._label_to_idx:
+            raise ModelNotFittedError(f"{self.spec.model_id} label mapping is not initialized")
+        encoded = []
+        for val in y.tolist():
+            if val not in self._label_to_idx:
+                raise ModelValidationError(f"Unknown label {val!r} not in training classes {self._idx_to_label}")
+            encoded.append(self._label_to_idx[val])
+        return np.asarray(encoded, dtype=np.int64)
+
+    def fit(self, X: np.ndarray, y: np.ndarray, *, epochs: int = 10, lr: float = 1e-3, batch_size: int = 16, seed: int = 42) -> "_BaseTorchModel":
+        """Perform genuine PyTorch optimization on (X, y); only marks fitted after training succeeds."""
+        self.init_module(X, y)
+        y_enc = self.encode_labels(y)
+        torch.manual_seed(seed)
+        arr = X[:, None, :, :] if X.ndim == 3 else np.transpose(X, (0, 3, 1, 2))
+        X_t = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32))
+        y_t = torch.from_numpy(y_enc)
+        opt = torch.optim.AdamW(self._module.parameters(), lr=lr)
+        crit = nn.CrossEntropyLoss()
+        self._module.train()
+        n = X_t.shape[0]
+        for _ in range(epochs):
+            for start in range(0, n, batch_size):
+                opt.zero_grad()
+                loss = crit(self._module(X_t[start : start + batch_size]), y_t[start : start + batch_size])
+                loss.backward()
+                opt.step()
         self._fitted = True
         return self
 

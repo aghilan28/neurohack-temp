@@ -1,22 +1,66 @@
-# NEUROHACK Foundation
+# NeuroVision (`emolab`) — EEG Emotion Classification Platform
 
-## 1. Purpose
-This repository (`D:\NEUROHACK`) is a clean, isolated engineering foundation extracted from `D:\Neurovision\neurovision_ai` (commit `b3e9be86c88b3107ba7cd255a2880e4dc86c51b6`) following Phase 2B runtime verification.
+**Version:** `0.2.0rc1` · **Competition:** NeuroHack 2027 (BioGen Track, Shaastra 2027, IIT Madras)
 
-It contains **only** the verified, reusable engineering infrastructure (signal filtering, preprocessing, EEG file ingestion, dataset splitting, evaluation metrics, and ML provenance) — decoupled from NeuroVision's broken application backend, heuristic prediction endpoints, and seizure-specific assumptions.
+NeuroVision (`emolab`) is a CPU-capable, leakage-governed Python modular monolith for EEG emotion classification supporting **Continuous EEG**, **Epoched EEG**, and **Pre-extracted Features**.
 
-## 2. Folder Structure
-- `foundation/signal_processing/` — `FilteringEngine`, `ProcessingPipeline`, `ArtifactRemovalEngine`, `ArtifactDetectionEngine`, domain models.
-- `foundation/eeg_ingestion/` — MNE-backed `detect_format` and `load_eeg` for `EDF`, `EDF+`, `BDF`, `BDF+`, `FIF`, `EEGLAB SET`.
-- `foundation/datasets/` — Deterministic `patient_disjoint_split` implementations.
-- `foundation/evaluation/` — Pure-NumPy multi-class `compute_metrics` and `confusion_matrix`.
-- `foundation/provenance/` — Deterministic SHA-256 `hash_obj` and file hashing.
-- `tests/` — Transferred unit tests and EEG fixtures (`tests/fixtures/eeg/`).
-- `configuration/` — Reference `pyproject.toml`.
-- `audit/` — Source inventory, transfer verification, dependency audit, and validation logs.
+---
 
-## 3. What Has Not Yet Been Implemented (Phase 3 Scope)
-- Emotion-specific dataset loaders (`.mat` v5/v7.3, `.npy`, `.npz`, `.csv`, DEAP `.dat`).
-- Per-channel & hemispheric-asymmetry emotion feature extraction.
-- Subject-disjoint LOSO / `GroupKFold` / trial-aware evaluation wrappers.
-- Emotion classification models and reporting CLI.
+## 1. Architecture
+
+- `emolab/contracts/` — Canonical `EEGDataset`, `Field[T]` (`KNOWN`/`DECLARED`/`MISSING`/`NOT_APPLICABLE`), `SampleRef`, `LabelSpec`, `PreprocessingState`, `ProvenanceRecord`.
+- `emolab/config/` — Strict Pydantic v2 configuration (`EmolabConfig`, `extra="forbid"`), YAML loader, secret-safe serialization.
+- `emolab/tracking/` — Versioned content-derived `compute_dataset_fingerprint` (`dsfp_v1`, 64-char SHA-256, ~4 MB chunked streaming), `config_fingerprint`, `short_id` (16-char display IDs).
+- `emolab/ingest/` — Format-sniffing readers (`EDF/EDF+/BDF/BDF+/FIF/SET` via lazy MNE, `NPY/NPZ`, `MAT v5/v7.3`, `HDF5`, `CSV`), semantic adapters, sidecar/annotation label extraction, and schema-checked directory aggregation.
+- `emolab/prep/` — Unit conversion, zero-phase Butterworth/notch filtering with exact SciPy padding guards, CAR referencing, resampling, per-epoch flat-channel QC (`QC_FLAT_EPOCH_CHANNELS`), and label/identity-preserving `WindowingEngine`.
+- `emolab/features/` — Deterministic time-domain (`hjorth`, `moments`), frequency-domain (`rbp`, `de`, `spec_ent`, `ratios`), scale-aware strict SPD covariance (`CovarianceExtractor`), and DL tensor preparation.
+- `emolab/splits/` — Adaptive protocol selector (`P01`–`P10`), true rectangular `P09` Double-Disjoint (excluded from auto-selection), `P02` `group_id`/`group_key`, `FoldContext.guard_fit()`, `FitLedger`, nested inner-fold leakage checks, and claim governance.
+- `emolab/models/` — Classical (`L0_MAJORITY`, `L1_LOGREG`, `L2_LDA`, `L3_SVM`), internal NumPy/SciPy Riemannian (`L6_MDM`, `L6_TS`), optional PyTorch DL (`L7_EEGNET`, `L7_SHALLOW_CONVNET`, `L7_DEEP_CONVNET` via `PyTorchTrainer`), Artifact v2 (`2.0.0`), and trusted-local/SHA-256 artifact security policy.
+- `emolab/eval/`, `emolab/interpret/`, `emolab/report/`, `emolab/cli/`, `emolab/pipeline.py` — Repeated-split-aware evaluation, group bootstrap CIs, permutation tests, linear feature importance, JSON/CSV/Markdown reports, and CLI.
+
+> **Note on `foundation/` and `configuration/`:** `foundation/` contains preserved vendored infrastructure wired via `emolab/_compat.py`. `configuration/` contains an unused FastAPI/SQLAlchemy development skeleton and is not an operational API.
+
+---
+
+## 2. Installation
+
+```powershell
+# Core installation (CSV, NPY/NPZ, MAT/HDF5, classical & Riemannian models)
+pip install -e .
+
+# With EEG container support (EDF, BDF, FIF, SET via MNE)
+pip install -e ".[eeg]"
+
+# With optional PyTorch deep-learning or XGBoost backends
+pip install -e ".[eeg,dl,xgb]"
+
+# Development & test tools
+pip install -e ".[eeg,dev]"
+```
+
+For exact Windows Python 3.11 pinned dependencies, see `requirements-core.txt`, `requirements-dev.txt`, and `requirements-lock.txt`.
+
+---
+
+## 3. Executable Quickstarts
+
+```powershell
+# 1. Inspect a dataset
+.\.venv\Scripts\python.exe -m emolab inspect path\to\features.csv
+
+# 2. Validate a configuration against a dataset
+.\.venv\Scripts\python.exe -m emolab validate docs\templates\run_config.template.yaml
+
+# 3. Run training & evaluation (writes runs/<run_id>/)
+.\.venv\Scripts\python.exe -m emolab run path\to\run_config.yaml --run-id demo_run
+
+# 4. Predict with a saved Artifact v2 model (requires --trusted-sha256 or --allow-untrusted-artifact)
+.\.venv\Scripts\python.exe -m emolab predict runs\demo_run\models\L1_LOGREG.joblib path\to\test.csv --config path\to\run_config.yaml --allow-untrusted-artifact --out preds.csv
+```
+
+---
+
+## 4. Security & Known Limitations
+
+- **Artifact Deserialization:** Joblib/pickle deserialization is **trusted-local only**. `emolab predict` refuses checksumless artifacts by default unless `--trusted-sha256 <sha256>` or `--allow-untrusted-artifact` is explicitly passed.
+- **Known Limitations:** See [KNOWN_LIMITATIONS.md](file:///d:/NEUROHACK/KNOWN_LIMITATIONS.md) for current optional-dependency, real-EEG dataset validation, and platform status.
