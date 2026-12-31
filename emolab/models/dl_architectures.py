@@ -1,0 +1,206 @@
+"""Deep-learning EEG architectures (EEGNet, ShallowConvNet, DeepConvNet) gated on PyTorch."""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+import numpy as np
+
+from .base import BaseEmotionModel, ModelSpec
+from .dl_contracts import TORCH_AVAILABLE, validate_dl_tensor_and_labels
+from .exceptions import ModelNotFittedError, ModelUnavailableError
+
+if TORCH_AVAILABLE:
+    import torch
+    import torch.nn as nn
+
+    class EEGNetModule(nn.Module):
+        """Configurable EEGNet (Lawhern et al., 2018) for (N, 1, C, T) EEG tensors."""
+
+        def __init__(
+            self,
+            n_channels: int,
+            n_timepoints: int,
+            n_classes: int,
+            *,
+            f1: int = 8,
+            d: int = 2,
+            f2: int = 16,
+            kernel_length: int = 64,
+            dropout: float = 0.25,
+        ) -> None:
+            super().__init__()
+            kl = min(kernel_length, max(3, n_timepoints // 2))
+            self.temporal = nn.Sequential(
+                nn.Conv2d(1, f1, (1, kl), padding=(0, kl // 2), bias=False),
+                nn.BatchNorm2d(f1),
+            )
+            self.spatial = nn.Sequential(
+                nn.Conv2d(f1, f1 * d, (n_channels, 1), groups=f1, bias=False),
+                nn.BatchNorm2d(f1 * d),
+                nn.ELU(),
+                nn.AvgPool2d((1, 4)),
+                nn.Dropout(dropout),
+            )
+            self.separable = nn.Sequential(
+                nn.Conv2d(f1 * d, f1 * d, (1, 16), padding=(0, 8), groups=f1 * d, bias=False),
+                nn.Conv2d(f1 * d, f2, (1, 1), bias=False),
+                nn.BatchNorm2d(f2),
+                nn.ELU(),
+                nn.AvgPool2d((1, 8)),
+                nn.Dropout(dropout),
+            )
+            with torch.no_grad():
+                dummy = torch.zeros(1, 1, n_channels, n_timepoints)
+                feat_dim = self._forward_features(dummy).shape[1]
+            self.classifier = nn.Linear(feat_dim, n_classes)
+
+        def _forward_features(self, x: torch.Tensor) -> torch.Tensor:
+            x = self.temporal(x)
+            x = self.spatial(x)
+            x = self.separable(x)
+            return torch.flatten(x, start_dim=1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.classifier(self._forward_features(x))
+
+    class ShallowConvNetModule(nn.Module):
+        """ShallowFBCSPNet-style temporal + spatial CNN for (N, 1, C, T) tensors."""
+
+        def __init__(self, n_channels: int, n_timepoints: int, n_classes: int, *, n_filters: int = 20, dropout: float = 0.25) -> None:
+            super().__init__()
+            kl = min(25, max(3, n_timepoints // 4))
+            self.conv_time = nn.Conv2d(1, n_filters, (1, kl), bias=False)
+            self.conv_spat = nn.Conv2d(n_filters, n_filters, (n_channels, 1), bias=False)
+            self.bn = nn.BatchNorm2d(n_filters)
+            self.pool = nn.AvgPool2d((1, max(2, min(15, n_timepoints // 8))))
+            self.drop = nn.Dropout(dropout)
+            with torch.no_grad():
+                dummy = torch.zeros(1, 1, n_channels, n_timepoints)
+                feat_dim = self._forward_features(dummy).shape[1]
+            self.classifier = nn.Linear(feat_dim, n_classes)
+
+        def _forward_features(self, x: torch.Tensor) -> torch.Tensor:
+            x = self.conv_time(x)
+            x = self.conv_spat(x)
+            x = self.bn(x)
+            x = torch.square(x)
+            x = self.pool(x)
+            x = torch.log(torch.clamp(x, min=1e-6))
+            x = self.drop(x)
+            return torch.flatten(x, start_dim=1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.classifier(self._forward_features(x))
+
+    class DeepConvNetModule(nn.Module):
+        """DeepConvNet-style multi-block CNN for (N, 1, C, T) tensors."""
+
+        def __init__(self, n_channels: int, n_timepoints: int, n_classes: int, *, dropout: float = 0.25) -> None:
+            super().__init__()
+            kl = min(10, max(3, n_timepoints // 8))
+            self.block1 = nn.Sequential(
+                nn.Conv2d(1, 25, (1, kl)),
+                nn.Conv2d(25, 25, (n_channels, 1), bias=False),
+                nn.BatchNorm2d(25),
+                nn.ELU(),
+                nn.MaxPool2d((1, 2)),
+                nn.Dropout(dropout),
+            )
+            self.block2 = nn.Sequential(
+                nn.Conv2d(25, 50, (1, min(5, max(2, n_timepoints // 16))), bias=False),
+                nn.BatchNorm2d(50),
+                nn.ELU(),
+                nn.MaxPool2d((1, 2)),
+                nn.Dropout(dropout),
+            )
+            with torch.no_grad():
+                dummy = torch.zeros(1, 1, n_channels, n_timepoints)
+                feat_dim = torch.flatten(self.block2(self.block1(dummy)), start_dim=1).shape[1]
+            self.classifier = nn.Linear(feat_dim, n_classes)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            x = self.block2(self.block1(x))
+            return self.classifier(torch.flatten(x, start_dim=1))
+
+
+class _BaseTorchModel(BaseEmotionModel):
+    """Base wrapper enforcing TORCH_AVAILABLE and tensor shape validation."""
+
+    _module_cls: Any = None
+
+    def __init__(self, **params: Any) -> None:
+        if not TORCH_AVAILABLE:
+            raise ModelUnavailableError(
+                f"PyTorch ('torch') is required for {self.spec.model_id} but is not installed in .venv",
+                context={"model_id": self.spec.model_id, "required_packages": ["torch"]},
+            )
+        super().__init__(**params)
+        self._module: Optional[Any] = None
+        self._n_channels: Optional[int] = None
+        self._n_timepoints: Optional[int] = None
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "_BaseTorchModel":
+        _, n_ch, n_t = validate_dl_tensor_and_labels(X, y)
+        classes = np.unique(y)
+        self._classes = classes
+        self._n_channels = n_ch
+        self._n_timepoints = n_t
+        self._module = self._module_cls(n_ch, n_t, len(classes), **self._params)
+        self._fitted = True
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        probs = self.predict_proba(X)
+        return np.asarray(self._classes[np.argmax(probs, axis=1)])
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        if not self._fitted or self._module is None:
+            raise ModelNotFittedError(f"{self.spec.model_id} is not fitted")
+        validate_dl_tensor_and_labels(X, expected_channels=self._n_channels, expected_timepoints=self._n_timepoints)
+        arr = X[:, None, :, :] if X.ndim == 3 else np.transpose(X, (0, 3, 1, 2))
+        self._module.eval()
+        with torch.no_grad():
+            t = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32))
+            logits = self._module(t)
+            probs = torch.softmax(logits, dim=-1).cpu().numpy()
+        return np.asarray(probs, dtype=np.float64)
+
+
+class EEGNetModel(_BaseTorchModel):
+    spec = ModelSpec(
+        model_id="L7_EEGNET",
+        family="deep_learning",
+        required_representation="tensor",
+        supports_proba=True,
+        required_packages=("torch",),
+        available=TORCH_AVAILABLE,
+        description="EEGNet CNN for raw EEG tensors (requires torch)",
+    )
+    _module_cls = EEGNetModule if TORCH_AVAILABLE else None
+
+
+class ShallowConvNetModel(_BaseTorchModel):
+    spec = ModelSpec(
+        model_id="L7_SHALLOW_CONVNET",
+        family="deep_learning",
+        required_representation="tensor",
+        supports_proba=True,
+        required_packages=("torch",),
+        available=TORCH_AVAILABLE,
+        description="ShallowConvNet CNN for raw EEG tensors (requires torch)",
+    )
+    _module_cls = ShallowConvNetModule if TORCH_AVAILABLE else None
+
+
+class DeepConvNetModel(_BaseTorchModel):
+    spec = ModelSpec(
+        model_id="L7_DEEP_CONVNET",
+        family="deep_learning",
+        required_representation="tensor",
+        supports_proba=True,
+        required_packages=("torch",),
+        available=TORCH_AVAILABLE,
+        description="DeepConvNet CNN for raw EEG tensors (requires torch)",
+    )
+    _module_cls = DeepConvNetModule if TORCH_AVAILABLE else None

@@ -1,0 +1,141 @@
+"""Structured JSON, CSV, and Markdown report generation with provenance."""
+
+from __future__ import annotations
+
+import csv
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from pydantic import BaseModel, ConfigDict
+
+from emolab.eval import EvaluationSummary
+from emolab.interpret import ExplanationResult
+from emolab.tracking import canonical_json, full_sha256_file
+
+
+class ReportArtifact(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    run_dir: str
+    files: dict[str, str]  # filename -> 64-char SHA-256
+
+
+class ReportGenerator:
+    """Generates immutable, reproducible JSON/CSV/Markdown evaluation reports."""
+
+    def generate_json_payload(
+        self,
+        summary: EvaluationSummary,
+        *,
+        explanation: Optional[ExplanationResult] = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "run_id": summary.run_id,
+            "model_id": summary.model_id,
+            "protocol_id": summary.protocol_id,
+            "dataset_id": summary.dataset_id,
+            "dataset_fingerprint": summary.dataset_fingerprint,
+            "config_fingerprint": summary.config_fingerprint,
+            "permitted_claim": summary.permitted_claim.model_dump(),
+            "pooled_metrics": summary.pooled_metrics.model_dump(),
+            "mean_fold_balanced_accuracy": summary.mean_fold_balanced_accuracy,
+            "bootstrap_ci": summary.bootstrap_ci.model_dump() if summary.bootstrap_ci else None,
+            "permutation_test": summary.permutation_test.model_dump() if summary.permutation_test else None,
+            "error_analysis": summary.error_analysis.model_dump(),
+            "explanation": explanation.model_dump() if explanation else None,
+        }
+        return payload
+
+    def generate_markdown(
+        self,
+        summary: EvaluationSummary,
+        *,
+        explanation: Optional[ExplanationResult] = None,
+    ) -> str:
+        claim = summary.permitted_claim
+        pm = summary.pooled_metrics
+        lines = [
+            f"# NeuroVision Evaluation Report — `{summary.run_id}`",
+            "",
+            f"- **Model:** `{summary.model_id}` | **Protocol:** `{summary.protocol_id}`",
+            f"- **Dataset:** `{summary.dataset_id}` (`{summary.dataset_fingerprint[:16]}...`)",
+            f"- **Permitted Claim Level:** `{claim.claim_level.value}` (Exploratory Only: `{claim.exploratory_only}`)",
+            f"- **Allowed Axes:** `{list(claim.allowed_axes)}` | **Prohibited:** `{list(claim.prohibited_claims)}`",
+            "",
+            "## Aggregate Pooled Metrics",
+            f"- Accuracy: `{pm.accuracy}` | Balanced Accuracy: `{pm.balanced_accuracy}` | Macro-F1: `{pm.macro_f1}`",
+            f"- Cohen's Kappa: `{pm.cohen_kappa}` | MCC: `{pm.mcc}` | AUROC: `{pm.auroc}` | AUPRC: `{pm.auprc}`",
+        ]
+        if summary.bootstrap_ci:
+            ci = summary.bootstrap_ci
+            lines.append(
+                f"- Group Bootstrap CI ({ci.confidence_level*100:.0f}%): `{ci.point_estimate}` [{ci.ci_low}, {ci.ci_high}] (supported={ci.supported})"
+            )
+        if summary.permutation_test:
+            pt = summary.permutation_test
+            lines.append(f"- Permutation Test: `p={pt.p_value}` (`n={pt.n_permutations}`, supported={pt.supported})")
+        if claim.warnings:
+            lines.extend(["", "## Scientific Limitations & Warnings"] + [f"- {w}" for w in claim.warnings])
+        if explanation:
+            lines.extend([
+                "",
+                f"## Interpretation (`{explanation.method}` — {explanation.importance_type})",
+                f"- Causal Claim Permitted: `{explanation.causal_claim_permitted}`",
+            ])
+            for c in explanation.artifact_caveats:
+                lines.append(f"- Caveat: {c}")
+        return "\n".join(lines) + "\n"
+
+    def write_run_reports(
+        self,
+        run_dir: str | Path,
+        summary: EvaluationSummary,
+        *,
+        explanation: Optional[ExplanationResult] = None,
+        overwrite: bool = False,
+    ) -> ReportArtifact:
+        out_dir = Path(run_dir)
+        manifest_p = out_dir / "manifest.json"
+        if manifest_p.exists() and not overwrite:
+            raise FileExistsError(f"Run directory already contains manifest.json (refusing silent overwrite): {out_dir}")
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        files_sha: dict[str, str] = {}
+
+        # 1. JSON report
+        json_p = out_dir / "evaluation_report.json"
+        payload = self.generate_json_payload(summary, explanation=explanation)
+        json_p.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
+        files_sha["evaluation_report.json"] = full_sha256_file(json_p)
+
+        # 2. Markdown report
+        md_p = out_dir / "evaluation_report.md"
+        md_p.write_text(self.generate_markdown(summary, explanation=explanation), encoding="utf-8")
+        files_sha["evaluation_report.md"] = full_sha256_file(md_p)
+
+        # 3. Fold metrics CSV
+        folds_p = out_dir / "folds.csv"
+        with open(folds_p, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["fold_id", "n_samples", "accuracy", "balanced_accuracy", "macro_f1", "auroc"])
+            for idx, fm in enumerate(summary.fold_metrics):
+                w.writerow([idx, fm.n_samples, fm.accuracy, fm.balanced_accuracy, fm.macro_f1, fm.auroc])
+        files_sha["folds.csv"] = full_sha256_file(folds_p)
+
+        # 4. Manifest
+        manifest_p.write_text(
+            canonical_json({
+                "run_id": summary.run_id,
+                "model_id": summary.model_id,
+                "protocol_id": summary.protocol_id,
+                "claim_level": summary.permitted_claim.claim_level.value,
+                "exploratory_only": summary.permitted_claim.exploratory_only,
+                "files": files_sha,
+            }),
+            encoding="utf-8",
+        )
+        files_sha["manifest.json"] = full_sha256_file(manifest_p)
+        return ReportArtifact(run_dir=str(out_dir), files=files_sha)

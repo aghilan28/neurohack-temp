@@ -10,6 +10,24 @@ from .classical import (
     SVMModel,
     ShrinkageLDAModel,
 )
+from .dl_architectures import (
+    DeepConvNetModel,
+    EEGNetModel,
+    ShallowConvNetModel,
+)
+from .dl_contracts import (
+    TORCH_AVAILABLE,
+    DLTrainingConfig,
+    DLTrainingResult,
+    validate_dl_tensor_and_labels,
+)
+from .dl_trainer import PyTorchTrainer, load_dl_checkpoint
+from .eligibility import (
+    EligibilityReport,
+    ModelEligibilityResult,
+    ModelEligibilityStatus,
+    evaluate_model_eligibility,
+)
 from .exceptions import (
     ModelCompatibilityError,
     ModelError,
@@ -30,6 +48,11 @@ from .selection import ModelSelectionResult, select_best_model_nested
 
 __all__ = [
     "BaseEmotionModel",
+    "DLTrainingConfig",
+    "DLTrainingResult",
+    "DeepConvNetModel",
+    "EEGNetModel",
+    "EligibilityReport",
     "FoldPredictionResult",
     "FoldTrainingConfig",
     "FoldTrainingPipeline",
@@ -37,6 +60,8 @@ __all__ = [
     "MajorityBaselineModel",
     "ModelArtifactMetadata",
     "ModelCompatibilityError",
+    "ModelEligibilityResult",
+    "ModelEligibilityStatus",
     "ModelError",
     "ModelNotFittedError",
     "ModelRegistry",
@@ -44,15 +69,21 @@ __all__ = [
     "ModelSpec",
     "ModelUnavailableError",
     "ModelValidationError",
+    "PyTorchTrainer",
     "RiemannianMDMModel",
     "RiemannianNumericalError",
     "RiemannianTangentSpaceModel",
     "SVMModel",
+    "ShallowConvNetModel",
     "ShrinkageLDAModel",
+    "TORCH_AVAILABLE",
     "TrainingError",
     "create_default_model_registry",
+    "evaluate_model_eligibility",
+    "load_dl_checkpoint",
     "load_model_artifact",
     "save_model_artifact",
     "select_best_model_nested",
+    "validate_dl_tensor_and_labels",
     "validate_spd_batch",
 ]
