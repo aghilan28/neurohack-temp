@@ -1,0 +1,203 @@
+"""Parent-aware windowing engine for continuous EEG."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field as PydField, model_validator
+
+from emolab.contracts import (
+    DatasetIdentity,
+    EEGDataset,
+    Field,
+    FieldState,
+    RepresentationType,
+    SampleRef,
+    WindowRef,
+)
+from emolab.tracking import short_id
+
+from .exceptions import WindowingError
+
+
+class WindowingConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    window_sec: float = PydField(gt=0.0)
+    step_sec: Optional[float] = PydField(default=None, gt=0.0)
+    overlap: Optional[float] = PydField(default=None, ge=0.0, lt=1.0)
+    partial_policy: str = "drop"  # "drop" | "pad_zero" | "error"
+    short_recording_policy: str = "error"  # "error" | "pad_zero"
+
+    @model_validator(mode="after")
+    def _validate_step_or_overlap(self) -> "WindowingConfig":
+        if self.step_sec is not None and self.overlap is not None:
+            raise WindowingError("Specify either step_sec or overlap, not both")
+        if self.partial_policy not in {"drop", "pad_zero", "error"}:
+            raise WindowingError(f"Unsupported partial_policy: {self.partial_policy!r}")
+        if self.short_recording_policy not in {"error", "pad_zero"}:
+            raise WindowingError(f"Unsupported short_recording_policy: {self.short_recording_policy!r}")
+        return self
+
+
+@dataclass(frozen=True)
+class WindowingResult:
+    dataset: EEGDataset
+    n_windows: int
+    window_samples: int
+    step_samples: int
+    padded_windows: int
+
+
+class WindowingEngine:
+    """Segments ``continuous_eeg`` into ``epoched_eeg`` while preserving parent identities."""
+
+    def segment(
+        self,
+        dataset: EEGDataset,
+        cfg: WindowingConfig,
+        *,
+        parent_subject_id: Field[str] | None = None,
+        parent_session_id: Field[str] | None = None,
+        parent_trial_id: Field[str] | None = None,
+    ) -> WindowingResult:
+        if dataset.representation_type != RepresentationType.CONTINUOUS_EEG:
+            raise WindowingError(
+                f"Windowing requires continuous_eeg, got {dataset.representation_type.value}"
+            )
+        if dataset.sampling_frequency.state not in {FieldState.KNOWN, FieldState.DECLARED} or dataset.sampling_frequency.value is None:
+            raise WindowingError("Windowing requires known/declared sampling_frequency")
+
+        sfreq = float(dataset.sampling_frequency.value)
+        win_samp = int(round(cfg.window_sec * sfreq))
+        if win_samp <= 0:
+            raise WindowingError(f"window_sec={cfg.window_sec} * sfreq={sfreq} produced <= 0 samples")
+
+        if cfg.step_sec is not None:
+            step_samp = int(round(cfg.step_sec * sfreq))
+        elif cfg.overlap is not None:
+            step_samp = int(round(win_samp * (1.0 - cfg.overlap)))
+        else:
+            step_samp = win_samp
+        if step_samp <= 0:
+            raise WindowingError(f"Computed step_samples={step_samp} must be > 0")
+
+        arr = dataset.data
+        n_ch, n_total = arr.shape
+        parent_rec_id = dataset.identity.dataset_id
+        subj_f = parent_subject_id or (dataset.samples[0].subject_id if dataset.samples else Field.missing("no subject_id"))
+        sess_f = parent_session_id or (dataset.samples[0].session_id if dataset.samples else Field.missing("no session_id"))
+        trial_f = parent_trial_id or (dataset.samples[0].trial_id if dataset.samples else Field.missing("no trial_id"))
+
+        windows_data: list[np.ndarray] = []
+        win_refs: list[WindowRef] = []
+        sample_refs: list[SampleRef] = []
+        padded_count = 0
+
+        if n_total < win_samp:
+            if cfg.short_recording_policy == "error":
+                raise WindowingError(
+                    f"Recording length ({n_total} samples) < window size ({win_samp} samples)"
+                )
+            pad = np.zeros((n_ch, win_samp), dtype=arr.dtype)
+            pad[:, :n_total] = arr
+            windows_data.append(pad)
+            wid = short_id("win", {"rec": parent_rec_id, "s": 0, "e": win_samp, "pad": True})
+            win_refs.append(WindowRef(
+                window_id=wid,
+                parent_recording_id=parent_rec_id,
+                start_sample=0,
+                end_sample=n_total,
+            ))
+            sample_refs.append(SampleRef(
+                sample_id=wid,
+                subject_id=subj_f,
+                session_id=sess_f,
+                trial_id=trial_f,
+                window_id=Field.known(wid, source="windowing"),
+            ))
+            padded_count = 1
+        else:
+            start = 0
+            while start + win_samp <= n_total:
+                end = start + win_samp
+                windows_data.append(arr[:, start:end])
+                wid = short_id("win", {"rec": parent_rec_id, "s": start, "e": end})
+                win_refs.append(WindowRef(
+                    window_id=wid,
+                    parent_recording_id=parent_rec_id,
+                    start_sample=start,
+                    end_sample=end,
+                ))
+                sample_refs.append(SampleRef(
+                    sample_id=wid,
+                    subject_id=subj_f,
+                    session_id=sess_f,
+                    trial_id=trial_f,
+                    window_id=Field.known(wid, source="windowing"),
+                ))
+                start += step_samp
+
+            if start < n_total:
+                if cfg.partial_policy == "error":
+                    raise WindowingError(f"Partial trailing window [{start}, {n_total}) under partial_policy='error'")
+                if cfg.partial_policy == "pad_zero":
+                    pad = np.zeros((n_ch, win_samp), dtype=arr.dtype)
+                    rem = n_total - start
+                    pad[:, :rem] = arr[:, start:n_total]
+                    windows_data.append(pad)
+                    wid = short_id("win", {"rec": parent_rec_id, "s": start, "e": n_total, "pad": True})
+                    win_refs.append(WindowRef(
+                        window_id=wid,
+                        parent_recording_id=parent_rec_id,
+                        start_sample=start,
+                        end_sample=n_total,
+                    ))
+                    sample_refs.append(SampleRef(
+                        sample_id=wid,
+                        subject_id=subj_f,
+                        session_id=sess_f,
+                        trial_id=trial_f,
+                        window_id=Field.known(wid, source="windowing"),
+                    ))
+                    padded_count += 1
+
+        if not windows_data:
+            raise WindowingError("Windowing produced 0 windows")
+
+        ep_arr = np.stack(windows_data, axis=0)
+        new_ds = EEGDataset(
+            identity=DatasetIdentity(
+                dataset_id=f"{dataset.identity.dataset_id}_windowed",
+                dataset_version=dataset.identity.dataset_version,
+                logical_name=dataset.identity.logical_name,
+            ),
+            representation_type=RepresentationType.EPOCHED_EEG,
+            data=ep_arr,
+            axes=("trials", "channels", "time"),
+            sampling_frequency=dataset.sampling_frequency,
+            units=dataset.units,
+            channels=dataset.channels,
+            samples=tuple(sample_refs),
+            windows=tuple(win_refs),
+            preprocessing_state=dataset.preprocessing_state,
+            provenance=dataset.provenance,
+            metadata={
+                **dataset.metadata,
+                "windowing": {
+                    "window_sec": cfg.window_sec,
+                    "window_samples": win_samp,
+                    "step_samples": step_samp,
+                    "padded_windows": padded_count,
+                },
+            },
+        )
+        return WindowingResult(
+            dataset=new_ds,
+            n_windows=len(windows_data),
+            window_samples=win_samp,
+            step_samples=step_samp,
+            padded_windows=padded_count,
+        )

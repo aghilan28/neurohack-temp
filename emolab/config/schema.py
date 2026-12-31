@@ -1,0 +1,146 @@
+"""Typed, strict configuration schemas for emolab."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from emolab.contracts import MissingLabelPolicy, RepresentationType, TaskType
+from .settings import ProjectSettings
+
+
+class ConfigError(ValueError):
+    """Raised when configuration loading or validation fails."""
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, protected_namespaces=())
+
+
+class DatasetConfig(_StrictModel):
+    path: Optional[Path] = None
+    dataset_id: str = "unspecified"
+    representation: Optional[RepresentationType] = None
+    adapter_id: Optional[str] = None
+
+
+class MetadataConfig(_StrictModel):
+    subject_field: Optional[str] = None
+    session_field: Optional[str] = None
+    trial_field: Optional[str] = None
+    stimulus_field: Optional[str] = None
+    sample_field: Optional[str] = None
+    window_field: Optional[str] = None
+
+
+class LabelConfig(_StrictModel):
+    target_field: Optional[str] = None
+    task_type: TaskType = TaskType.MULTICLASS_CLASSIFICATION
+    mapping: dict[str, int] = Field(default_factory=dict)
+    class_names: tuple[str, ...] = ()
+    missing_policy: MissingLabelPolicy = MissingLabelPolicy.ERROR
+
+    @model_validator(mode="after")
+    def _validate_labels(self) -> "LabelConfig":
+        if self.class_names and self.mapping:
+            max_id = len(self.class_names) - 1
+            for raw_k, cid in self.mapping.items():
+                if cid < 0 or cid > max_id:
+                    raise ConfigError(
+                        f"Label mapping '{raw_k}' -> {cid} out of range for class_names (0..{max_id})"
+                    )
+        return self
+
+
+class SignalConfig(_StrictModel):
+    sfreq_hz: Optional[float] = Field(default=None, gt=0.0)
+    units: Optional[str] = None
+    channels: tuple[str, ...] = ()
+    powerline_hz: Optional[float] = Field(default=None, gt=0.0)
+
+
+class PreprocessingConfig(_StrictModel):
+    policy: str = "conditional"  # conditional | skip | force_raw
+    band_hz: Optional[tuple[float, float]] = None
+    notch_hz: Optional[float] = Field(default=None, gt=0.0)
+    reference: Optional[str] = None
+    resample_hz: Optional[float] = Field(default=None, gt=0.0)
+    qc_enabled: bool = True
+
+    @model_validator(mode="after")
+    def _validate_band(self) -> "PreprocessingConfig":
+        if self.band_hz is not None:
+            lo, hi = self.band_hz
+            if lo <= 0 or hi <= lo:
+                raise ConfigError(f"Invalid preprocessing band_hz={self.band_hz}; require 0 < low < high")
+        return self
+
+
+class FeatureConfig(_StrictModel):
+    families: tuple[str, ...] = ("rbp", "de", "hjorth", "spec_ent", "ratios", "moments")
+    bands_hz: dict[str, tuple[float, float]] = Field(
+        default_factory=lambda: {
+            "delta": (0.5, 4.0),
+            "theta": (4.0, 8.0),
+            "alpha": (8.0, 13.0),
+            "beta": (13.0, 30.0),
+            "gamma": (30.0, 45.0),
+        }
+    )
+    window_sec: float = Field(default=4.0, gt=0.0)
+    overlap: float = Field(default=0.5, ge=0.0, lt=1.0)
+    representation: str = "tabular"
+
+
+class EvaluationConfig(_StrictModel):
+    protocol_id: Optional[str] = None
+    group_key: Optional[str] = None
+    n_splits: int = Field(default=5, ge=2)
+    seed: int = Field(default=42, ge=0)
+
+
+class ModelConfig(_StrictModel):
+    model_id: str = "L1"
+    params: dict[str, Any] = Field(default_factory=dict)
+    max_train_seconds: float = Field(default=60.0, gt=0.0)
+    device: str = "cpu"
+
+
+class OutputConfig(_StrictModel):
+    runs_dir: Optional[Path] = None
+    save_predictions: bool = True
+    generate_figures: bool = True
+    submission_format: Optional[str] = None
+
+
+class EmolabConfig(_StrictModel):
+    """Complete validated configuration object for emolab."""
+
+    project: ProjectSettings = Field(default_factory=ProjectSettings)
+    dataset: DatasetConfig = Field(default_factory=DatasetConfig)
+    metadata: MetadataConfig = Field(default_factory=MetadataConfig)
+    labels: LabelConfig = Field(default_factory=LabelConfig)
+    signal: SignalConfig = Field(default_factory=SignalConfig)
+    preprocessing: PreprocessingConfig = Field(default_factory=PreprocessingConfig)
+    features: FeatureConfig = Field(default_factory=FeatureConfig)
+    evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
+    model: ModelConfig = Field(default_factory=ModelConfig)
+    output: OutputConfig = Field(default_factory=OutputConfig)
+
+    @model_validator(mode="after")
+    def _validate_cross_sections(self) -> "EmolabConfig":
+        if self.dataset.representation == RepresentationType.PRE_EXTRACTED_FEATURES:
+            if self.preprocessing.policy == "force_raw":
+                raise ConfigError(
+                    "Contradictory config: pre_extracted_features cannot use preprocessing.policy='force_raw'"
+                )
+        if self.signal.sfreq_hz is not None and self.preprocessing.band_hz is not None:
+            nyq = self.signal.sfreq_hz / 2.0
+            _, hi = self.preprocessing.band_hz
+            if hi >= nyq:
+                raise ConfigError(
+                    f"preprocessing.band_hz high={hi} Hz must be < Nyquist ({nyq} Hz)"
+                )
+        return self

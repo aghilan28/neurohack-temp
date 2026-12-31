@@ -1,0 +1,16 @@
+# 03 — Module Responsibility Matrix
+
+| Module | Purpose & Responsibilities | Explicit Non-Responsibilities | Public Interfaces | Dependencies | Error Types |
+|---|---|---|---|---|---|
+| `emolab.config` | Load/merge CLI > YAML > defaults; configure logging | No data I/O, no ML, no splitting | `ProjectSettings`, `get_settings`, `configure_logging`, `load_run_config` | stdlib, `pydantic`, `yaml` | `ConfigError` |
+| `emolab.contracts` | Define canonical schemas & `FieldState` | No I/O, no business logic | `EEGDataset`, `RawPayload`, `DatasetProfile`, `Field`, `LabelSpec`, `SplitPlan`, `FoldContext`, `ModelSpec`, `EvaluationResult`, `PermittedClaim` | stdlib, `numpy`, `pydantic` | `ContractValidationError` |
+| `emolab.tracking` | Mint `run_id`, hash artifacts, manage run dirs & cache keys | No model training or splitting | `ProvenanceManager`, `RunManager`, `ExperimentTracker`, `cache_key` | `foundation.provenance`, `contracts`, `config` | `TrackingError` |
+| `emolab.ingest` | Format detection, readers, semantic adapters, profiling | No filtering, no splitting, no modeling, no experiment tracking | `READER_REGISTRY`, `ADAPTER_REGISTRY`, `inspect_dataset`, `load_dataset`, `profile_dataset` | `foundation.eeg_ingestion`, `foundation.provenance`, `contracts`, `config` | `IngestError`, `UnsupportedFormatError` |
+| `emolab.prep` | Conditional filtering, QC, parent-aware windowing | No feature extraction, no fitting on test data | `PreprocessingEngine`, `QualityControlEngine`, `WindowingEngine` | `foundation.signal_processing`, `contracts`, `tracking` | `PreprocessingError`, `QualityControlError` |
+| `emolab.features` | Signal-only feature & covariance extraction | No label-informed selection (`L13`), no global scaling (`L14`) | `FeatureExtractor`, `CovarianceExtractor`, `FEATURE_REGISTRY` | `numpy`, `scipy`, `contracts`, `tracking` | `FeatureExtractionError` |
+| `emolab.splits` | Protocol selection (`P01`–`P10`), `SplitBoundary`, `FoldContext`, `L01`–`L16` | No model fitting | `AdaptiveSplitSelector`, `SplitBoundary`, `FoldContext`, `FitLedger` | `foundation.datasets`, `contracts`, `tracking`, `scikit-learn` | `SplitEligibilityError`, `LeakageError` |
+| `emolab.models` | Model registry (`L0`–`L7`), single choke point `pipeline.py` | No direct dataset ingestion or reporting | `MODEL_REGISTRY`, `FoldTrainingPipeline`, `BaseEmotionModel` | `contracts`, `prep`, `features`, `splits`, `scikit-learn` | `TrainingError`, `ModelUnavailableError` |
+| `emolab.eval` | Metrics, CIs, permutation tests, `PermittedClaim` | No model training | `EvaluationEngine`, `BootstrapCI`, `PermutationTester` | `foundation.evaluation`, `contracts`, `splits`, `scipy` | `EvaluationError` |
+| `emolab.interpret` | Permutation/model importances, artifact caveats | No causal claims | `InterpretationEngine`, `ImportanceResult` | `contracts`, `models`, `eval` | `InterpretationError` |
+| `emolab.report` | Write `runs/<run_id>/` CSV/JSON/MD/figures/submissions | No retraining | `ReportGenerator`, `PredictionExporter`, `SubmissionExporter` | `contracts`, `tracking`, `eval`, `interpret`, `matplotlib` | `ReportError` |
+| `emolab.cli` | Parse CLI (`inspect`, `validate`, `run`, `report`, `predict`) | No domain math | `main()`, command handlers | All `emolab.*` | Exit codes `0, 2, 3, 4` |

@@ -1,0 +1,69 @@
+{
+  "python_executable": "D:\\NEUROHACK\\.venv\\Scripts\\python.exe",
+  "python_version": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "architecture": "AMD64",
+  "virtual_environment": {
+    "status": "PASS",
+    "in_venv": true,
+    "sys_prefix": "D:\\NEUROHACK\\.venv"
+  },
+  "dependencies": {
+    "status": "PASS",
+    "installed_core": {
+      "numpy": "1.26.4",
+      "scipy": "1.17.1",
+      "pandas": "2.2.2",
+      "scikit-learn": "1.6.1",
+      "mne": "1.12.1",
+      "h5py": "3.12.1",
+      "PyYAML": "6.0.2",
+      "pydantic": "2.7.4",
+      "joblib": "1.4.2",
+      "matplotlib": "3.11.2",
+      "pytest": "9.0.3",
+      "ruff": "0.9.6"
+    },
+    "missing_required": [],
+    "version_mismatches": [],
+    "optional_available": {
+      "PyWavelets": null,
+      "antropy": null,
+      "pyriemann": null,
+      "xgboost": null,
+      "lightgbm": null,
+      "torch": null
+    }
+  },
+  "foundation_imports": {
+    "status": "PASS",
+    "modules": {
+      "foundation.signal_processing.filtering.filters": "PASS",
+      "foundation.signal_processing.preprocessing.pipeline": "PASS",
+      "foundation.eeg_ingestion.ingestion": "PASS",
+      "foundation.datasets.splits": "PASS",
+      "foundation.datasets.v1_splits": "PASS",
+      "foundation.evaluation.metrics": "PASS",
+      "foundation.provenance.provenance": "PASS"
+    }
+  },
+  "writable_directories": {
+    "runs": "PASS",
+    "docs": "PASS",
+    "tests": "PASS"
+  },
+  "disk_space_gb": {
+    "free": 129.48,
+    "status": "PASS"
+  },
+  "wheelhouse": {
+    "status": "PASS",
+    "wheel_count": 42
+  },
+  "test_runner": {
+    "status": "PASS",
+    "path": "D:\\NEUROHACK\\.venv\\Scripts\\pytest.exe"
+  },
+  "git_status": "WARNING (not a git repository)",
+  "overall_verdict": "PASS_WITH_WARNINGS"
+}

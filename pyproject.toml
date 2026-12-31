@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neurohack-emolab"
+version = "0.1.0"
+description = "NeuroHack 2027 (BioGen) — Modular EEG Emotion-Classification Platform"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy==1.26.4",
+    "scipy==1.17.1",
+    "pandas==2.2.2",
+    "scikit-learn==1.6.1",
+    "mne==1.12.1",
+    "h5py==3.12.1",
+    "PyYAML==6.0.2",
+    "pydantic==2.7.4",
+    "joblib==1.4.2",
+    "matplotlib==3.11.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.0.3",
+    "ruff==0.9.6",
+]
+
+[tool.setuptools]
+packages = { find = { include = ["foundation*", "emolab*"] } }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests/unit", "tests/integration", "tests/adversarial"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

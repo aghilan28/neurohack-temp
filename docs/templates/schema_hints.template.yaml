@@ -1,0 +1,16 @@
+# Dataset Schema Hints Template (emolab inspect output contract)
+# Fill only with verified or explicitly declared dataset facts.
+
+dataset_name: "UNKNOWN"
+subject_id_source: "UNKNOWN"      # filename_regex | column | header | missing
+session_id_source: "UNKNOWN"      # filename_regex | column | inapplicable
+trial_id_source: "UNKNOWN"        # annotation | column | row_index
+stimulus_id_source: "UNKNOWN"     # annotation | column | inapplicable
+label_source: "UNKNOWN"           # annotation | column | filename_regex
+
+raw_labels_discovered: []
+raw_label_to_class: {}
+
+channel_names_discovered: []
+sfreq_discovered_hz: null
+units_discovered: "UNKNOWN"

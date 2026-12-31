@@ -1,0 +1,50 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Experiment runs, logs, and generated artifacts
+runs/
+*.log
+
+# Raw/processed EEG datasets (never commit datasets)
+data/
+datasets/
+*.edf
+*.bdf
+*.fif
+*.set
+*.fdt
+*.mat
+*.dat
+*.h5
+*.hdf5
+*.npy
+*.npz
+*.parquet
+!tests/fixtures/eeg/*
+
+# Secrets and local environment overrides
+.env
+.env.*
+*.pem
+*.key
+secrets/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

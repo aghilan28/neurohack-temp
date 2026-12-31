@@ -1,0 +1,59 @@
+﻿{
+  "imports": {
+    "foundation.provenance.provenance": {
+      "ok": true,
+      "inside_neurohack": true
+    },
+    "foundation.evaluation.metrics": {
+      "ok": true,
+      "inside_neurohack": true
+    },
+    "foundation.signal_processing.filtering.filters": {
+      "ok": true,
+      "inside_neurohack": true
+    },
+    "foundation.signal_processing.preprocessing.pipeline": {
+      "ok": true,
+      "inside_neurohack": true
+    },
+    "foundation.eeg_ingestion.ingestion": {
+      "ok": true,
+      "inside_neurohack": true
+    },
+    "foundation.datasets.splits": {
+      "ok": true,
+      "inside_neurohack": true
+    },
+    "foundation.datasets.v1_splits": {
+      "ok": true,
+      "inside_neurohack": true
+    }
+  },
+  "file_paths": {
+    "foundation.provenance.provenance": "D:\\NEUROHACK\\foundation\\provenance\\provenance.py",
+    "foundation.evaluation.metrics": "D:\\NEUROHACK\\foundation\\evaluation\\metrics.py",
+    "foundation.signal_processing.filtering.filters": "D:\\NEUROHACK\\foundation\\signal_processing\\filtering\\filters.py",
+    "foundation.signal_processing.preprocessing.pipeline": "D:\\NEUROHACK\\foundation\\signal_processing\\preprocessing\\pipeline.py",
+    "foundation.eeg_ingestion.ingestion": "D:\\NEUROHACK\\foundation\\eeg_ingestion\\ingestion\\__init__.py",
+    "foundation.datasets.splits": "D:\\NEUROHACK\\foundation\\datasets\\splits.py",
+    "foundation.datasets.v1_splits": "D:\\NEUROHACK\\foundation\\datasets\\v1_splits.py"
+  },
+  "functional_checks": {
+    "provenance_hash_deterministic": false,
+    "evaluation_metrics_acc": 1.0,
+    "filtering_shape": [
+      2,
+      256
+    ],
+    "preprocessing_steps": [
+      "bandpass",
+      "notch"
+    ],
+    "eeg_ingestion_valid_edf": {
+      "parse_ok": true,
+      "sfreq": 256.0
+    },
+    "datasets_splits_disjoint": true,
+    "v1_splits_disjoint_ok": true
+  }
+}

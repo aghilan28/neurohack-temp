@@ -1,0 +1,344 @@
+﻿[
+    {
+        "Component":  "Signal Filtering",
+        "Src":  "backend\\signal_processing\\filtering\\filters.py",
+        "Dst":  "foundation\\signal_processing\\filtering\\filters.py",
+        "Size":  4636,
+        "SrcHash":  "9407B74325CCDF66C8409D08068DE69E6CD297E1F012ACBBCFD455E3096958DD",
+        "DstHash":  "9407B74325CCDF66C8409D08068DE69E6CD297E1F012ACBBCFD455E3096958DD",
+        "Match":  true
+    },
+    {
+        "Component":  "Signal Filtering",
+        "Src":  "backend\\signal_processing\\filtering\\__init__.py",
+        "Dst":  "foundation\\signal_processing\\filtering\\__init__.py",
+        "Size":  454,
+        "SrcHash":  "9FA4DD20EEE34570CDFA6068AD6DDA2DCAA757FCB9A228FA508004A9DAFA8B21",
+        "DstHash":  "9FA4DD20EEE34570CDFA6068AD6DDA2DCAA757FCB9A228FA508004A9DAFA8B21",
+        "Match":  true
+    },
+    {
+        "Component":  "Signal Filtering",
+        "Src":  "backend\\signal_processing\\version.py",
+        "Dst":  "foundation\\signal_processing\\version.py",
+        "Size":  2090,
+        "SrcHash":  "F482CFBA2F4EB908D529E62A434FFC2B58710D10FE7E202371F86E161BB1BCB6",
+        "DstHash":  "F482CFBA2F4EB908D529E62A434FFC2B58710D10FE7E202371F86E161BB1BCB6",
+        "Match":  true
+    },
+    {
+        "Component":  "Signal Filtering",
+        "Src":  "backend\\signal_processing\\models\\domain.py",
+        "Dst":  "foundation\\signal_processing\\models\\domain.py",
+        "Size":  24532,
+        "SrcHash":  "C954EB4EB78E7AF51FF024E529F74DB7038A53B671B924484FA580625BC0EB36",
+        "DstHash":  "C954EB4EB78E7AF51FF024E529F74DB7038A53B671B924484FA580625BC0EB36",
+        "Match":  true
+    },
+    {
+        "Component":  "Signal Filtering",
+        "Src":  "backend\\signal_processing\\models\\__init__.py",
+        "Dst":  "foundation\\signal_processing\\models\\__init__.py",
+        "Size":  1482,
+        "SrcHash":  "1F0105C0ED631F0F4427BB5A48E65A3FF35E3A7555C4E4C724484622E3698454",
+        "DstHash":  "1F0105C0ED631F0F4427BB5A48E65A3FF35E3A7555C4E4C724484622E3698454",
+        "Match":  true
+    },
+    {
+        "Component":  "Preprocessing Pipeline",
+        "Src":  "backend\\signal_processing\\preprocessing\\pipeline.py",
+        "Dst":  "foundation\\signal_processing\\preprocessing\\pipeline.py",
+        "Size":  6072,
+        "SrcHash":  "6558ED0C139322F1784E4BF7A1F9FFFD1892B1D1109EF7CBF55A614787AAA67C",
+        "DstHash":  "6558ED0C139322F1784E4BF7A1F9FFFD1892B1D1109EF7CBF55A614787AAA67C",
+        "Match":  true
+    },
+    {
+        "Component":  "Preprocessing Pipeline",
+        "Src":  "backend\\signal_processing\\preprocessing\\loader.py",
+        "Dst":  "foundation\\signal_processing\\preprocessing\\loader.py",
+        "Size":  3190,
+        "SrcHash":  "21A7487853A83910BEC2B87D784E558F143389AFC9E335A2EA12170362F3C5FD",
+        "DstHash":  "21A7487853A83910BEC2B87D784E558F143389AFC9E335A2EA12170362F3C5FD",
+        "Match":  true
+    },
+    {
+        "Component":  "Preprocessing Pipeline",
+        "Src":  "backend\\signal_processing\\preprocessing\\__init__.py",
+        "Dst":  "foundation\\signal_processing\\preprocessing\\__init__.py",
+        "Size":  705,
+        "SrcHash":  "0CF8D8F680DA230810A3F03B35E607B70D801DEC10D8B44F7FF88D703D89194F",
+        "DstHash":  "0CF8D8F680DA230810A3F03B35E607B70D801DEC10D8B44F7FF88D703D89194F",
+        "Match":  true
+    },
+    {
+        "Component":  "Preprocessing Pipeline",
+        "Src":  "backend\\signal_processing\\artifacts\\removal.py",
+        "Dst":  "foundation\\signal_processing\\artifacts\\removal.py",
+        "Size":  8675,
+        "SrcHash":  "455F223B0EA379E4DE3F2AB2F637657699B20311AA97524C85C6AB17F4AB5464",
+        "DstHash":  "455F223B0EA379E4DE3F2AB2F637657699B20311AA97524C85C6AB17F4AB5464",
+        "Match":  true
+    },
+    {
+        "Component":  "Preprocessing Pipeline",
+        "Src":  "backend\\signal_processing\\artifacts\\detection.py",
+        "Dst":  "foundation\\signal_processing\\artifacts\\detection.py",
+        "Size":  10184,
+        "SrcHash":  "84B75E58E4315BC68A371593BBDBDE4AAD3C728EDEF2E030FE461DBC93C29374",
+        "DstHash":  "84B75E58E4315BC68A371593BBDBDE4AAD3C728EDEF2E030FE461DBC93C29374",
+        "Match":  true
+    },
+    {
+        "Component":  "Preprocessing Pipeline",
+        "Src":  "backend\\signal_processing\\artifacts\\__init__.py",
+        "Dst":  "foundation\\signal_processing\\artifacts\\__init__.py",
+        "Size":  674,
+        "SrcHash":  "D23E5576E50409081BF3E76F6C25D8424C0512C2F7821FE89C0D21E8E740B001",
+        "DstHash":  "D23E5576E50409081BF3E76F6C25D8424C0512C2F7821FE89C0D21E8E740B001",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Ingestion",
+        "Src":  "backend\\eeg_foundation\\ingestion\\__init__.py",
+        "Dst":  "foundation\\eeg_ingestion\\ingestion\\__init__.py",
+        "Size":  760,
+        "SrcHash":  "27E91F97FB87E60D16271962C268589C09151FF82CE884C52E732F54550A8FFF",
+        "DstHash":  "27E91F97FB87E60D16271962C268589C09151FF82CE884C52E732F54550A8FFF",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Ingestion",
+        "Src":  "backend\\eeg_foundation\\ingestion\\formats.py",
+        "Dst":  "foundation\\eeg_ingestion\\ingestion\\formats.py",
+        "Size":  3368,
+        "SrcHash":  "5951D5605ECEAEC2F6F30968AC0312FC8DC87BF73CBB3C31AD8DCD28BBAF43B5",
+        "DstHash":  "5951D5605ECEAEC2F6F30968AC0312FC8DC87BF73CBB3C31AD8DCD28BBAF43B5",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Ingestion",
+        "Src":  "backend\\eeg_foundation\\ingestion\\reader.py",
+        "Dst":  "foundation\\eeg_ingestion\\ingestion\\reader.py",
+        "Size":  8825,
+        "SrcHash":  "10FBC79C446CE93AF87181DB4722AB76C8F6B06B2C03DC1537C42532DCF88DA6",
+        "DstHash":  "10FBC79C446CE93AF87181DB4722AB76C8F6B06B2C03DC1537C42532DCF88DA6",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Ingestion",
+        "Src":  "backend\\eeg_foundation\\models\\domain.py",
+        "Dst":  "foundation\\eeg_ingestion\\models\\domain.py",
+        "Size":  22287,
+        "SrcHash":  "1377FDFE31B965387053923685E6E039A570F4D0720EDC41F79C77285D5D3047",
+        "DstHash":  "1377FDFE31B965387053923685E6E039A570F4D0720EDC41F79C77285D5D3047",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Ingestion",
+        "Src":  "backend\\eeg_foundation\\models\\__init__.py",
+        "Dst":  "foundation\\eeg_ingestion\\models\\__init__.py",
+        "Size":  1202,
+        "SrcHash":  "0FFC5467AEBFF2A10E48983D875A915066C6B73199D7369BA04BF585FC9A2A9D",
+        "DstHash":  "0FFC5467AEBFF2A10E48983D875A915066C6B73199D7369BA04BF585FC9A2A9D",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Ingestion",
+        "Src":  "backend\\eeg_foundation\\version.py",
+        "Dst":  "foundation\\eeg_ingestion\\version.py",
+        "Size":  1620,
+        "SrcHash":  "EA2502F4C23339FC19CB23A07466E5AE7F92F35DFC0B8A8FF18161761D37D7D9",
+        "DstHash":  "EA2502F4C23339FC19CB23A07466E5AE7F92F35DFC0B8A8FF18161761D37D7D9",
+        "Match":  true
+    },
+    {
+        "Component":  "Dataset Splitting",
+        "Src":  "backend\\model_foundation\\datasets\\splits.py",
+        "Dst":  "foundation\\datasets\\splits.py",
+        "Size":  2479,
+        "SrcHash":  "CAEA504D1E3AB558AF7CD53C43EBD202212A7FA2999F98C63C3919D83BDA0A0D",
+        "DstHash":  "CAEA504D1E3AB558AF7CD53C43EBD202212A7FA2999F98C63C3919D83BDA0A0D",
+        "Match":  true
+    },
+    {
+        "Component":  "Dataset Splitting",
+        "Src":  "backend\\model_foundation\\models\\domain.py",
+        "Dst":  "foundation\\datasets\\models\\domain.py",
+        "Size":  21709,
+        "SrcHash":  "47BD9366ED5809BF4586705A37F0731B80CC2442E4E05A847E4380A727D0CBDC",
+        "DstHash":  "47BD9366ED5809BF4586705A37F0731B80CC2442E4E05A847E4380A727D0CBDC",
+        "Match":  true
+    },
+    {
+        "Component":  "Dataset Splitting",
+        "Src":  "backend\\model_foundation\\models\\__init__.py",
+        "Dst":  "foundation\\datasets\\models\\__init__.py",
+        "Size":  1087,
+        "SrcHash":  "E0593601288F5D50F4AE0A83B598D28A80B6E21508F88930E3FE809AB83A77E8",
+        "DstHash":  "E0593601288F5D50F4AE0A83B598D28A80B6E21508F88930E3FE809AB83A77E8",
+        "Match":  true
+    },
+    {
+        "Component":  "Dataset Splitting",
+        "Src":  "datasets\\splits.py",
+        "Dst":  "foundation\\datasets\\v1_splits.py",
+        "Size":  6322,
+        "SrcHash":  "3C3C94FE3206B632E406FF6C721864F1F5BB3827DB2F79CC07820C89831D2D49",
+        "DstHash":  "3C3C94FE3206B632E406FF6C721864F1F5BB3827DB2F79CC07820C89831D2D49",
+        "Match":  true
+    },
+    {
+        "Component":  "Evaluation Metrics",
+        "Src":  "evaluation\\metrics.py",
+        "Dst":  "foundation\\evaluation\\metrics.py",
+        "Size":  3912,
+        "SrcHash":  "1829BB410211880ED9A1F6CECBC4A3911627F47F63DF3B924B407C238B21D180",
+        "DstHash":  "1829BB410211880ED9A1F6CECBC4A3911627F47F63DF3B924B407C238B21D180",
+        "Match":  true
+    },
+    {
+        "Component":  "ML Provenance",
+        "Src":  "ml\\provenance.py",
+        "Dst":  "foundation\\provenance\\provenance.py",
+        "Size":  1987,
+        "SrcHash":  "9A00BC44BFCF2D032E62C91AD42CA2EE19068DF120704E794CF10CDDBED30A21",
+        "DstHash":  "9A00BC44BFCF2D032E62C91AD42CA2EE19068DF120704E794CF10CDDBED30A21",
+        "Match":  true
+    },
+    {
+        "Component":  "Configuration",
+        "Src":  "pyproject.toml",
+        "Dst":  "configuration\\pyproject.toml",
+        "Size":  2810,
+        "SrcHash":  "FE90F57D4B90ECDE028ACEC6E91DFB9B35120090A48B8C55791A28EB54760270",
+        "DstHash":  "FE90F57D4B90ECDE028ACEC6E91DFB9B35120090A48B8C55791A28EB54760270",
+        "Match":  true
+    },
+    {
+        "Component":  "Tests (Signal Processing)",
+        "Src":  "tests\\test_signal_processing.py",
+        "Dst":  "tests\\preprocessing\\test_signal_processing.py",
+        "Size":  21598,
+        "SrcHash":  "9A8D3585219E132E74C1BE90DAB9466FD108A814AA419DE96F0576CD4D0CB207",
+        "DstHash":  "9A8D3585219E132E74C1BE90DAB9466FD108A814AA419DE96F0576CD4D0CB207",
+        "Match":  true
+    },
+    {
+        "Component":  "Tests (EEG Ingestion)",
+        "Src":  "tests\\test_eeg_foundation.py",
+        "Dst":  "tests\\eeg_ingestion\\test_eeg_foundation.py",
+        "Size":  17930,
+        "SrcHash":  "7CFAF905B44013615B0D5C327E2737C2600F15125FCE0716FF65379A438CADF9",
+        "DstHash":  "7CFAF905B44013615B0D5C327E2737C2600F15125FCE0716FF65379A438CADF9",
+        "Match":  true
+    },
+    {
+        "Component":  "Tests (EEG Fixtures Helper)",
+        "Src":  "tests\\_eeg_fixtures.py",
+        "Dst":  "tests\\eeg_ingestion\\_eeg_fixtures.py",
+        "Size":  6144,
+        "SrcHash":  "D686D1C85175AB8D2911AD9AF32FB262ECDBCC9AC4819F004567FBED4BE29B11",
+        "DstHash":  "D686D1C85175AB8D2911AD9AF32FB262ECDBCC9AC4819F004567FBED4BE29B11",
+        "Match":  true
+    },
+    {
+        "Component":  "Tests (EEG EDF Writer)",
+        "Src":  "tests\\_eeg_edf_writer.py",
+        "Dst":  "tests\\eeg_ingestion\\_eeg_edf_writer.py",
+        "Size":  5428,
+        "SrcHash":  "1814B0281C8E18BB57D76F71D57A54623788B645C76F782A3C40820087332304",
+        "DstHash":  "1814B0281C8E18BB57D76F71D57A54623788B645C76F782A3C40820087332304",
+        "Match":  true
+    },
+    {
+        "Component":  "Tests (Evaluation)",
+        "Src":  "tests\\test_evaluation_benchmark.py",
+        "Dst":  "tests\\evaluation\\test_evaluation_benchmark.py",
+        "Size":  4232,
+        "SrcHash":  "DD6F67457BBC61FEA4D6EB23194789B525C01CF2C6D29844E9FF1061AC585D3A",
+        "DstHash":  "DD6F67457BBC61FEA4D6EB23194789B525C01CF2C6D29844E9FF1061AC585D3A",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Test Fixtures",
+        "Src":  "tests\\fixtures\\eeg\\corrupted.bdf",
+        "Dst":  "tests\\fixtures\\eeg\\corrupted.bdf",
+        "Size":  5632,
+        "SrcHash":  "8E5933B12A5C50740B3A2D3F673E20A44038B86A1C70926C9F4EF31AF12E1830",
+        "DstHash":  "8E5933B12A5C50740B3A2D3F673E20A44038B86A1C70926C9F4EF31AF12E1830",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Test Fixtures",
+        "Src":  "tests\\fixtures\\eeg\\corrupted.edf",
+        "Dst":  "tests\\fixtures\\eeg\\corrupted.edf",
+        "Size":  4096,
+        "SrcHash":  "4974FDA0A6D72655C6436C45394C6D9DA3A22E72DC0D29B0FDBDF0E68818D47E",
+        "DstHash":  "4974FDA0A6D72655C6436C45394C6D9DA3A22E72DC0D29B0FDBDF0E68818D47E",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Test Fixtures",
+        "Src":  "tests\\fixtures\\eeg\\unsupported.eeg",
+        "Dst":  "tests\\fixtures\\eeg\\unsupported.eeg",
+        "Size":  276,
+        "SrcHash":  "1F8595F5CFFEAC32412D860AD19D04018D0A7ACEDBB35749F6FD4B1F64825A1A",
+        "DstHash":  "1F8595F5CFFEAC32412D860AD19D04018D0A7ACEDBB35749F6FD4B1F64825A1A",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Test Fixtures",
+        "Src":  "tests\\fixtures\\eeg\\valid.bdf",
+        "Dst":  "tests\\fixtures\\eeg\\valid.bdf",
+        "Size":  5632,
+        "SrcHash":  "10DEE10347D88E170305A8DAF190F3C2CBA0E5B86535C3F35D018812DA6AAE4C",
+        "DstHash":  "10DEE10347D88E170305A8DAF190F3C2CBA0E5B86535C3F35D018812DA6AAE4C",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Test Fixtures",
+        "Src":  "tests\\fixtures\\eeg\\valid.edf",
+        "Dst":  "tests\\fixtures\\eeg\\valid.edf",
+        "Size":  4096,
+        "SrcHash":  "D3E5AB4361CFE73D4F5AA83C9F430EF240A09015939F8A7DBA32C30662FD8722",
+        "DstHash":  "D3E5AB4361CFE73D4F5AA83C9F430EF240A09015939F8A7DBA32C30662FD8722",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Test Fixtures",
+        "Src":  "tests\\fixtures\\eeg\\valid.set",
+        "Dst":  "tests\\fixtures\\eeg\\valid.set",
+        "Size":  12128,
+        "SrcHash":  "667CD403A8076EAAF7C0AD7D64F809132A53D9BAF7511E7989FC6E68808E88B4",
+        "DstHash":  "667CD403A8076EAAF7C0AD7D64F809132A53D9BAF7511E7989FC6E68808E88B4",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Test Fixtures",
+        "Src":  "tests\\fixtures\\eeg\\valid_bdf_plus.bdf",
+        "Dst":  "tests\\fixtures\\eeg\\valid_bdf_plus.bdf",
+        "Size":  6080,
+        "SrcHash":  "B8B951568BC759F4B177863381B0AE7C877E5617E3B7473E31077246B3E2C03A",
+        "DstHash":  "B8B951568BC759F4B177863381B0AE7C877E5617E3B7473E31077246B3E2C03A",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Test Fixtures",
+        "Src":  "tests\\fixtures\\eeg\\valid_edf_plus.edf",
+        "Dst":  "tests\\fixtures\\eeg\\valid_edf_plus.edf",
+        "Size":  4480,
+        "SrcHash":  "E1E43937D7875E1E48F3A65865876C648232804ADD9F49EF6D41A172A0FA03CD",
+        "DstHash":  "E1E43937D7875E1E48F3A65865876C648232804ADD9F49EF6D41A172A0FA03CD",
+        "Match":  true
+    },
+    {
+        "Component":  "EEG Test Fixtures",
+        "Src":  "tests\\fixtures\\eeg\\valid_raw.fif",
+        "Dst":  "tests\\fixtures\\eeg\\valid_raw.fif",
+        "Size":  7066,
+        "SrcHash":  "B71218CD6DA67D25110E5A09391A8DBF12A1FCC5A0393E48E9171AD44FA6B02B",
+        "DstHash":  "B71218CD6DA67D25110E5A09391A8DBF12A1FCC5A0393E48E9171AD44FA6B02B",
+        "Match":  true
+    }
+]

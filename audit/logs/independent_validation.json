@@ -1,0 +1,37 @@
+﻿{
+  "imports": {
+    "foundation.provenance.provenance": {
+      "ok": true
+    },
+    "foundation.evaluation.metrics": {
+      "ok": true
+    },
+    "foundation.signal_processing.filtering.filters": {
+      "ok": true
+    },
+    "foundation.signal_processing.preprocessing.pipeline": {
+      "ok": true
+    },
+    "foundation.eeg_ingestion.ingestion": {
+      "ok": true
+    },
+    "foundation.datasets.splits": {
+      "ok": false,
+      "err_type": "ModuleNotFoundError",
+      "err": "No module named 'foundation.models'"
+    },
+    "foundation.datasets.v1_splits": {
+      "ok": false,
+      "err_type": "ModuleNotFoundError",
+      "err": "No module named 'foundation.datasets.catalog'"
+    }
+  },
+  "synthetic_checks": {
+    "provenance_hash_deterministic": false,
+    "evaluation_metrics_acc": 1.0,
+    "filtering_shape": [
+      2,
+      256
+    ]
+  }
+}

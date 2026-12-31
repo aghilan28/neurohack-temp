@@ -1,0 +1,54 @@
+# NeuroHack 2027 (emolab) Run Configuration Template
+# Unknown competition-specific values MUST remain "UNKNOWN" until verified at intake.
+
+dataset:
+  path: "UNKNOWN"
+  format_hint: "UNKNOWN"          # EDF | EDF+ | BDF | BDF+ | FIF | SET | NPZ | CSV | MAT
+  schema_hints_path: null
+
+declarations:
+  label_map: {}                   # e.g. {"0": "low_valence", "1": "high_valence"}
+  channel_map: {}                 # optional raw -> canonical 10-20 mapping
+  sfreq_hz: "UNKNOWN"
+  units: "UNKNOWN"                # V | uV | mV
+  powerline_hz: 50.0              # IIT Madras / India grid default; override if 60.0
+
+competition_mandates:
+  mandated_protocol: null         # P01..P10 or null for adaptive selection
+  mandated_metric: "macro_f1"     # macro_f1 | balanced_accuracy | accuracy
+  external_data_allowed: "UNKNOWN"
+  internet_allowed: false
+
+preprocessing:
+  band_hz: [0.5, 45.0]
+  reference: null                 # null | "average"
+  short_recording_policy: "error" # error | skip_with_log
+
+features:
+  families: ["rbp", "de", "hjorth", "spec_ent", "ratios", "moments"]
+  bands_hz:
+    delta: [0.5, 4.0]
+    theta: [4.0, 8.0]
+    alpha: [8.0, 13.0]
+    beta: [13.0, 30.0]
+    gamma: [30.0, 45.0]
+  window_sec: 4.0
+  overlap: 0.5
+  include_asymmetry: false
+  include_wavelets: false
+  cache_enabled: true
+
+models:
+  enabled: ["L0", "L1", "L2", "L3", "L4", "L5"]
+  selection_metric: "macro_f1"
+  max_train_seconds_per_fold: 60.0
+
+compute:
+  seed: 42
+  n_jobs: 1
+  device: "cpu"
+
+reporting:
+  generate_figures: true
+  n_bootstrap: 1000
+  n_permutations: 0

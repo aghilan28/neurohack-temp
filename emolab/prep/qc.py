@@ -1,0 +1,211 @@
+"""Structured signal, epoch, and feature quality-control engine."""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict
+
+from emolab.contracts import EEGDataset, FieldState, RepresentationType
+
+
+class QCStatus(str, Enum):
+    PASS = "PASS"
+    WARNING = "WARNING"
+    FAIL = "FAIL"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    NOT_EVALUATED = "NOT_EVALUATED"
+
+
+class QCSeverity(str, Enum):
+    INFO = "info"
+    WARNING = "warning"
+    CRITICAL = "critical"
+
+
+class QCResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    check_id: str
+    scope: str  # "signal" | "channel" | "epoch" | "feature"
+    status: QCStatus
+    severity: QCSeverity
+    observed_summary: Any = None
+    threshold: Any = None
+    explanation: str
+    affected_identities: tuple[str, ...] = ()
+    recommended_action: str = ""
+
+
+class ExclusionRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    scope: str
+    excluded_identities: tuple[str, ...]
+    reason: str
+    policy: str
+    threshold: Any = None
+
+
+class QCReport(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    representation: RepresentationType
+    overall_status: QCStatus
+    checks: tuple[QCResult, ...]
+    exclusions: tuple[ExclusionRecord, ...] = ()
+    usable: bool = True
+
+
+class QualityControlEngine:
+    """Deterministic, representation-aware quality-control engine."""
+
+    def __init__(
+        self,
+        *,
+        flat_std_threshold: float = 1e-12,
+        max_abs_amplitude: float = 1e6,
+        exclusion_policy: str = "none",  # "none" | "record_only"
+    ) -> None:
+        self.flat_std_threshold = flat_std_threshold
+        self.max_abs_amplitude = max_abs_amplitude
+        self.exclusion_policy = exclusion_policy
+
+    def evaluate(self, dataset: EEGDataset) -> QCReport:
+        rep = dataset.representation_type
+        arr = dataset.data
+        checks: list[QCResult] = []
+        exclusions: list[ExclusionRecord] = []
+
+        # 1. Non-finite check (all representations)
+        nonfinite_count = int((~np.isfinite(arr)).sum())
+        checks.append(QCResult(
+            check_id="QC_FINITE",
+            scope="signal" if rep != RepresentationType.PRE_EXTRACTED_FEATURES else "feature",
+            status=QCStatus.FAIL if nonfinite_count > 0 else QCStatus.PASS,
+            severity=QCSeverity.CRITICAL if nonfinite_count > 0 else QCSeverity.INFO,
+            observed_summary=nonfinite_count,
+            threshold=0,
+            explanation=f"Found {nonfinite_count} non-finite values" if nonfinite_count else "All values finite",
+            recommended_action="Interpolate or exclude non-finite samples" if nonfinite_count else "None",
+        ))
+
+        if rep == RepresentationType.PRE_EXTRACTED_FEATURES:
+            # Feature-level checks
+            col_stds = np.nanstd(arr, axis=0) if nonfinite_count else np.std(arr, axis=0)
+            const_idx = [i for i, s in enumerate(col_stds) if s <= self.flat_std_threshold]
+            const_names = tuple(
+                dataset.feature_names[i] if i < len(dataset.feature_names) else f"f{i}"
+                for i in const_idx
+            )
+            checks.append(QCResult(
+                check_id="QC_CONSTANT_FEATURES",
+                scope="feature",
+                status=QCStatus.WARNING if const_idx else QCStatus.PASS,
+                severity=QCSeverity.WARNING if const_idx else QCSeverity.INFO,
+                observed_summary=len(const_idx),
+                threshold=self.flat_std_threshold,
+                explanation=f"{len(const_idx)} constant feature(s)" if const_idx else "No constant features",
+                affected_identities=const_names,
+                recommended_action="Drop constant features fold-locally in Phase 5/6" if const_idx else "None",
+            ))
+            checks.append(QCResult(
+                check_id="QC_CHANNEL_LEVEL",
+                scope="channel",
+                status=QCStatus.NOT_APPLICABLE,
+                severity=QCSeverity.INFO,
+                explanation="Channel checks not applicable to pre_extracted_features",
+            ))
+        else:
+            # Signal / Epoch EEG checks
+            if dataset.sampling_frequency.state not in {FieldState.KNOWN, FieldState.DECLARED}:
+                checks.append(QCResult(
+                    check_id="QC_SAMPLING_FREQ",
+                    scope="signal",
+                    status=QCStatus.NOT_EVALUATED,
+                    severity=QCSeverity.WARNING,
+                    explanation="Sampling frequency unknown/missing; duration checks skipped",
+                ))
+            else:
+                checks.append(QCResult(
+                    check_id="QC_SAMPLING_FREQ",
+                    scope="signal",
+                    status=QCStatus.PASS,
+                    severity=QCSeverity.INFO,
+                    observed_summary=dataset.sampling_frequency.value,
+                    explanation="Sampling frequency verified/declared",
+                ))
+
+            # Channel-level flat & amplitude checks
+            if rep == RepresentationType.CONTINUOUS_EEG:
+                stds = np.nanstd(arr, axis=1)
+                max_abs = np.nanmax(np.abs(arr), axis=1)
+            else:
+                stds = np.nanstd(arr, axis=(0, 2))
+                max_abs = np.nanmax(np.abs(arr), axis=(0, 2))
+
+            flat_ch = tuple(
+                dataset.channels[i].original_label if i < len(dataset.channels) else f"ch{i}"
+                for i, s in enumerate(stds) if s <= self.flat_std_threshold
+            )
+            checks.append(QCResult(
+                check_id="QC_FLAT_CHANNELS",
+                scope="channel",
+                status=QCStatus.WARNING if flat_ch else QCStatus.PASS,
+                severity=QCSeverity.WARNING if flat_ch else QCSeverity.INFO,
+                observed_summary=len(flat_ch),
+                threshold=self.flat_std_threshold,
+                explanation=f"Flat channels detected: {list(flat_ch)}" if flat_ch else "No flat channels",
+                affected_identities=flat_ch,
+                recommended_action="Repair or exclude flat channels via explicit policy" if flat_ch else "None",
+            ))
+            if flat_ch and self.exclusion_policy != "none":
+                exclusions.append(ExclusionRecord(
+                    scope="channel",
+                    excluded_identities=flat_ch,
+                    reason="flat_channel",
+                    policy=self.exclusion_policy,
+                    threshold=self.flat_std_threshold,
+                ))
+
+            amp_ch = tuple(
+                dataset.channels[i].original_label if i < len(dataset.channels) else f"ch{i}"
+                for i, m in enumerate(max_abs) if m > self.max_abs_amplitude
+            )
+            checks.append(QCResult(
+                check_id="QC_EXCESSIVE_AMPLITUDE",
+                scope="channel",
+                status=QCStatus.WARNING if amp_ch else QCStatus.PASS,
+                severity=QCSeverity.WARNING if amp_ch else QCSeverity.INFO,
+                observed_summary=float(np.nanmax(max_abs)),
+                threshold=self.max_abs_amplitude,
+                explanation=f"Excessive amplitude on channels: {list(amp_ch)}" if amp_ch else "Amplitudes within threshold",
+                affected_identities=amp_ch,
+            ))
+
+            if rep == RepresentationType.EPOCHED_EEG:
+                ep_stds = np.nanstd(arr, axis=(1, 2))
+                flat_ep = tuple(f"epoch_{i}" for i, s in enumerate(ep_stds) if s <= self.flat_std_threshold)
+                checks.append(QCResult(
+                    check_id="QC_FLAT_EPOCHS",
+                    scope="epoch",
+                    status=QCStatus.WARNING if flat_ep else QCStatus.PASS,
+                    severity=QCSeverity.WARNING if flat_ep else QCSeverity.INFO,
+                    observed_summary=len(flat_ep),
+                    threshold=self.flat_std_threshold,
+                    explanation=f"{len(flat_ep)} flat epoch(s)" if flat_ep else "No flat epochs",
+                    affected_identities=flat_ep,
+                ))
+
+        has_fail = any(c.status == QCStatus.FAIL for c in checks)
+        has_warn = any(c.status == QCStatus.WARNING for c in checks)
+        overall = QCStatus.FAIL if has_fail else (QCStatus.WARNING if has_warn else QCStatus.PASS)
+        return QCReport(
+            representation=rep,
+            overall_status=overall,
+            checks=tuple(checks),
+            exclusions=tuple(exclusions),
+            usable=not has_fail,
+        )
