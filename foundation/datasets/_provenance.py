@@ -7,6 +7,6 @@ while honouring the dependency direction.
 
 from __future__ import annotations
 
-from preprocessing import canonical_json, hash_obj, hash_array  # allowed: datasets -> preprocessing
+from foundation.provenance.provenance import canonical_json, hash_obj, hash_array
 
 __all__ = ["canonical_json", "hash_obj", "hash_array"]

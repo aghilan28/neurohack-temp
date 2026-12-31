@@ -19,7 +19,7 @@ import warnings
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ml.provenance import sha256_of_file  # allowed: backend -> ml
+from foundation.provenance.provenance import sha256_of_file
 
 from ..models.domain import EEGChannelType, EEGFormat
 from .formats import detect_format

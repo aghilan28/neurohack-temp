@@ -17,7 +17,7 @@ import math
 
 import numpy as np
 
-from ml.provenance import content_id  # allowed: backend -> ml
+from foundation.provenance.provenance import content_id
 
 from ..models.domain import ArtifactSeverity, ArtifactType, SignalArtifactRecord
 

@@ -11,13 +11,51 @@ content always yields the same ID — the basis of reproducible, auditable linea
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from typing import Any
 
 import numpy as np
 
-from preprocessing import canonical_json, hash_obj, hash_array, full_sha256  # allowed edge
+_DIGEST_CHARS = 16
+
+
+def _default(obj: Any) -> Any:
+    if isinstance(obj, (np.integer,)):
+        return int(obj)
+    if isinstance(obj, (np.floating,)):
+        return float(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, (set, frozenset)):
+        return sorted(obj)
+    raise TypeError(f"Object of type {type(obj)!r} is not JSON-serializable")
+
+
+def canonical_json(obj: Any) -> str:
+    """Serialize ``obj`` to canonical JSON (sorted keys, compact)."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=_default)
+
+
+def hash_obj(obj: Any) -> str:
+    """Return a stable 16-char SHA-256 hex digest of a JSON-serializable object."""
+    return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()[:_DIGEST_CHARS]
+
+
+def hash_array(array: np.ndarray) -> str:
+    """Return a stable 16-char SHA-256 hex digest of a NumPy array's dtype, shape, and bytes."""
+    arr = np.ascontiguousarray(array)
+    hasher = hashlib.sha256()
+    hasher.update(str(arr.dtype).encode("utf-8"))
+    hasher.update(str(arr.shape).encode("utf-8"))
+    hasher.update(arr.tobytes())
+    return hasher.hexdigest()[:_DIGEST_CHARS]
+
+
+def full_sha256(data: bytes) -> str:
+    """Return the full 64-char SHA-256 hex digest of raw bytes."""
+    return hashlib.sha256(data).hexdigest()
 
 __all__ = [
     "canonical_json",

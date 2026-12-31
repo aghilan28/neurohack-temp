@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
-from ml.provenance import hash_obj  # allowed: backend -> ml
+from foundation.provenance.provenance import hash_obj
 
 from ..version import (
     MODEL_DOMAIN_VERSION, MODEL_DATASET_VERSION, MODEL_TRAINING_VERSION,

@@ -13,7 +13,7 @@ import warnings
 
 import numpy as np
 
-from ml.provenance import content_id, hash_array  # allowed: backend -> ml
+from foundation.provenance.provenance import content_id, hash_array
 
 from ..version import FINGERPRINT_DECIMALS
 

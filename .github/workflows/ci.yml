@@ -22,13 +22,13 @@ jobs:
       - name: Install core + eeg + dev
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[eeg,dev]"
+          pip install -e ".[eeg,dev]" pytest-cov
       - name: Ruff lint
         run: ruff check emolab tests/unit tests/integration tests/adversarial tests/conftest.py
       - name: Compile check
         run: python -m compileall -q emolab
-      - name: Pytest suite
-        run: pytest -v
+      - name: Pytest suite with coverage
+        run: pytest -v --cov=emolab --cov-report=term-missing --cov-fail-under=75
 
   optional-dl:
     runs-on: ubuntu-latest
@@ -41,5 +41,5 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[eeg,dl,dev]" --extra-index-url https://download.pytorch.org/whl/cpu
-      - name: Pytest DL tests
-        run: pytest tests/unit/test_phase8_dl_models.py tests/integration/test_phase2_journeys.py -v
+      - name: Pytest DL tests (must not skip)
+        run: pytest tests/unit/test_phase8_dl_models.py tests/integration/test_phase2_journeys.py tests/integration/test_phase2_cli_journeys.py -v

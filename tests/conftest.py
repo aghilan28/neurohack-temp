@@ -11,10 +11,6 @@ import pathlib
 import numpy as np
 import pytest
 
-from emolab._compat import install_foundation_shims
-
-install_foundation_shims()
-
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 EEG_FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "eeg"
 
