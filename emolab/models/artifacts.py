@@ -49,8 +49,13 @@ def save_model_artifact(
     imputer: Any = None,
     scaler: Any = None,
     overwrite: bool = False,
+    write_sidecar: bool = True,
 ) -> str:
-    """Persist fitted model, preprocessors, and v2 metadata via joblib; return 64-char SHA-256."""
+    """Persist fitted model, preprocessors, and v2 metadata via joblib; return 64-char SHA-256.
+
+    When ``write_sidecar=True``, writes ``<path>.sha256`` as run-local integrity
+    metadata (not an independent cryptographic trust anchor for untrusted files).
+    """
     target = Path(path)
     if target.exists() and not overwrite:
         raise FileExistsError(f"Model artifact already exists (refusing silent overwrite): {target}")
@@ -62,14 +67,29 @@ def save_model_artifact(
         "scaler": scaler,
     }
     joblib.dump(bundle, target)
-    return full_sha256_file(target)
+    sha = full_sha256_file(target)
+    if write_sidecar:
+        sidecar = Path(f"{target}.sha256")
+        sidecar.write_text(f"{sha}  {target.name}\n", encoding="utf-8")
+    return sha
+
+
+def read_artifact_sidecar(path: str | Path) -> Optional[str]:
+    """Read run-local ``<path>.sha256`` sidecar if present; validate 64-char hex format."""
+    sidecar = Path(f"{path}.sha256")
+    if not sidecar.exists():
+        return None
+    raw = sidecar.read_text(encoding="utf-8").strip().split()[0] if sidecar.read_text(encoding="utf-8").strip() else ""
+    if len(raw) != 64 or not all(c in "0123456789abcdefABCDEF" for c in raw):
+        raise ArtifactSecurityError(f"Malformed artifact sidecar digest in {sidecar}")
+    return raw.lower()
 
 
 def load_model_artifact(
     path: str | Path,
     *,
     expected_sha256: Optional[str] = None,
-    trusted_local: bool = True,
+    trusted_local: bool = False,
     allow_legacy_v1: bool = False,
 ) -> dict[str, Any]:
     """Load a persisted model artifact bundle with integrity and version checks.

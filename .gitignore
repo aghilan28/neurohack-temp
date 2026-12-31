@@ -23,7 +23,9 @@ runs/
 data/
 datasets/
 !foundation/datasets/
-!foundation/datasets/**
+!foundation/datasets/**/
+!foundation/datasets/*.py
+!foundation/datasets/**/*.py
 *.edf
 *.bdf
 *.fif

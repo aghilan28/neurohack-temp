@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from .artifacts import ARTIFACT_VERSION_V2, ModelArtifactMetadata, load_model_artifact, save_model_artifact
+from .artifacts import (
+    ARTIFACT_VERSION_V2,
+    ModelArtifactMetadata,
+    load_model_artifact,
+    read_artifact_sidecar,
+    save_model_artifact,
+)
 from .base import BaseEmotionModel, ModelRegistry, ModelSpec
 from .classical import (
     LogisticRegressionModel,
@@ -85,6 +91,7 @@ __all__ = [
     "evaluate_model_eligibility",
     "load_dl_checkpoint",
     "load_model_artifact",
+    "read_artifact_sidecar",
     "save_model_artifact",
     "select_best_model_nested",
     "validate_dl_tensor_and_labels",

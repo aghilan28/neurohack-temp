@@ -49,6 +49,7 @@ class RunResult:
     explanation: Optional[ExplanationResult]
     report_artifact: ReportArtifact
     model_artifact_path: Path
+    artifact_sha256: str
     predictions_path: Optional[Path]
 
 
@@ -291,11 +292,12 @@ class NeuroVisionPipeline:
             if prepared_ds.units.state in {FieldState.KNOWN, FieldState.DECLARED} and prepared_ds.units.value is not None
             else None
         )
-        save_model_artifact(
+        artifact_sha = save_model_artifact(
             model_path,
             model=last_res.fitted_model,
             imputer=last_res.fitted_imputer,
             scaler=last_res.fitted_scaler,
+            write_sidecar=True,
             metadata=ModelArtifactMetadata(
                 model_id=model_id,
                 family=spec.family,
@@ -329,7 +331,13 @@ class NeuroVisionPipeline:
                 class_names=class_names,
                 y_proba=ypr,
             )
-        report_art = self.report_gen.write_run_reports(run_dir, summary, explanation=explanation)
+        report_art = self.report_gen.write_run_reports(
+            run_dir,
+            summary,
+            explanation=explanation,
+            model_artifact_path=str(model_path.relative_to(run_dir).as_posix()),
+            model_artifact_sha256=artifact_sha,
+        )
 
         return RunResult(
             run_id=eff_run_id,
@@ -341,6 +349,7 @@ class NeuroVisionPipeline:
             explanation=explanation,
             report_artifact=report_art,
             model_artifact_path=model_path,
+            artifact_sha256=artifact_sha,
             predictions_path=pred_path,
         )
 
@@ -351,7 +360,7 @@ class NeuroVisionPipeline:
         *,
         out_csv: Optional[str | Path] = None,
         expected_sha256: Optional[str] = None,
-        trusted_local: bool = True,
+        trusted_local: bool = False,
         allow_legacy_v1: bool = False,
     ) -> dict[str, Any]:
         """Run reproducible label-free inference using a persisted v2 (or explicit v1) model artifact."""

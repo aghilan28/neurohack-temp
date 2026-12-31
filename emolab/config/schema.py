@@ -34,6 +34,7 @@ class MetadataConfig(_StrictModel):
     group_field: Optional[str] = None
     sample_field: Optional[str] = None
     window_field: Optional[str] = None
+    feature_columns: tuple[str, ...] = ()
 
 
 class LabelConfig(_StrictModel):

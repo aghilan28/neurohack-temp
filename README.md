@@ -44,23 +44,28 @@ For exact Windows Python 3.11 pinned dependencies, see `requirements-core.txt`, 
 
 ## 3. Executable Quickstarts
 
+Required CSV columns for `examples/minimal_csv.yaml` (`examples/sample_features.csv`):
+- `subject` (mapped via `metadata.subject_field`)
+- `f1`, `f2`, `f3` (mapped via `metadata.feature_columns`)
+- `label` (`0` / `1`, mapped via `labels.target_field`)
+
 ```powershell
-# 1. Inspect a dataset
-.\.venv\Scripts\python.exe -m emolab inspect path\to\features.csv
+# 1. Inspect the example CSV dataset
+.\.venv\Scripts\python.exe -m emolab inspect examples\sample_features.csv
 
-# 2. Validate a configuration against a dataset
-.\.venv\Scripts\python.exe -m emolab validate docs\templates\run_config.template.yaml
+# 2. Validate the example configuration against the dataset
+.\.venv\Scripts\python.exe -m emolab validate examples\minimal_csv.yaml
 
-# 3. Run training & evaluation (writes runs/<run_id>/)
-.\.venv\Scripts\python.exe -m emolab run path\to\run_config.yaml --run-id demo_run
+# 3. Run training & evaluation (writes runs/demo_run/ with model + .sha256 sidecar)
+.\.venv\Scripts\python.exe -m emolab run examples\minimal_csv.yaml --run-id demo_run
 
-# 4. Predict with a saved Artifact v2 model (requires --trusted-sha256 or --allow-untrusted-artifact)
-.\.venv\Scripts\python.exe -m emolab predict runs\demo_run\models\L1_LOGREG.joblib path\to\test.csv --config path\to\run_config.yaml --allow-untrusted-artifact --out preds.csv
+# 4. Predict with the run-generated Artifact v2 model (verified automatically via .sha256 sidecar)
+.\.venv\Scripts\python.exe -m emolab predict runs\demo_run\models\L1_LOGREG.joblib examples\sample_features.csv --config examples\minimal_csv.yaml --out runs\demo_run\preds.csv
 ```
 
 ---
 
 ## 4. Security & Known Limitations
 
-- **Artifact Deserialization:** Joblib/pickle deserialization is **trusted-local only**. `emolab predict` refuses checksumless artifacts by default unless `--trusted-sha256 <sha256>` or `--allow-untrusted-artifact` is explicitly passed.
-- **Known Limitations:** See [KNOWN_LIMITATIONS.md](file:///d:/NEUROHACK/KNOWN_LIMITATIONS.md) for current optional-dependency, real-EEG dataset validation, and platform status.
+- **Artifact Deserialization:** Joblib/pickle deserialization is **denied by default** (`trusted_local=False`). Run-generated models include a `<model_path>.sha256` sidecar for run-local integrity checking (not an independent cryptographic trust anchor for externally supplied files). External artifacts require `--trusted-sha256 <sha256>` (or explicit `--allow-untrusted-artifact`).
+- **Known Limitations:** See [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) for current optional-dependency, real-EEG dataset validation, and platform status.

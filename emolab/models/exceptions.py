@@ -35,5 +35,5 @@ class RiemannianNumericalError(ModelError):
     """Raised when SPD covariance matrices fail symmetry, finiteness, or PD checks."""
 
 
-class ArtifactSecurityError(ModelError):
+class ArtifactSecurityError(ModelError, ValueError):
     """Raised when an untrusted, tampered, or checksumless model artifact is rejected."""

@@ -211,29 +211,39 @@ class TabularFeatureAdapter(BaseDatasetAdapter):
             raise MappingValidationError("CSV RawPayload has no tabular_data")
 
         feat_cols = list(mapping.feature_columns)
+        exclude = {
+            c
+            for c in (
+                mapping.subject_field,
+                mapping.session_field,
+                mapping.trial_field,
+                mapping.stimulus_field,
+                mapping.group_field,
+                mapping.label_field,
+            )
+            if c
+        }
         if feat_cols:
+            # Case 1: Explicit feature_columns
             if mapping.label_field and mapping.label_field in feat_cols:
                 raise MappingValidationError(
                     f"label_field {mapping.label_field!r} cannot be included in feature_columns"
                 )
-        else:
-            if not mapping.label_field:
-                raise MappingValidationError(
-                    "Ambiguous CSV feature mapping: specify explicit feature_columns or label_field"
-                )
-            exclude = {
-                c
-                for c in (
-                    mapping.subject_field,
-                    mapping.session_field,
-                    mapping.trial_field,
-                    mapping.stimulus_field,
-                    mapping.group_field,
-                    mapping.label_field,
-                )
-                if c
-            }
+        elif mapping.label_field:
+            # Case 2: Explicit label_field
             feat_cols = [c for c in payload.raw_metadata.get("numeric_columns", ()) if c not in exclude]
+        elif (
+            config is not None
+            and config.dataset.representation == RepresentationType.PRE_EXTRACTED_FEATURES
+            and not mapping.require_labels
+        ):
+            # Case 3: Label-less pre-extracted features explicitly declared
+            feat_cols = [c for c in payload.raw_metadata.get("numeric_columns", ()) if c not in exclude]
+        else:
+            # Case 4: Ambiguous mapping
+            raise MappingValidationError(
+                "Ambiguous CSV feature mapping: specify explicit feature_columns or label_field"
+            )
         if not feat_cols:
             raise MappingValidationError("No feature_columns specified or discovered in CSV")
 

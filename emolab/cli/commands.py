@@ -10,7 +10,7 @@ from typing import Optional
 from emolab.config import EmolabConfig, load_config
 from emolab.eval import EvaluationEngine, ModelEvaluationBundle, compare_models
 from emolab.ingest import IngestionService, SemanticMapping
-from emolab.models import load_model_artifact
+from emolab.models import load_model_artifact, read_artifact_sidecar
 from emolab.pipeline import NeuroVisionPipeline
 from emolab.report import PredictionExporter, ReportGenerator
 
@@ -25,6 +25,7 @@ def _mapping_from_config(cfg: EmolabConfig) -> SemanticMapping:
         label_field=cfg.labels.target_field,
         label_mapping=cfg.labels.mapping,
         class_names=cfg.labels.class_names,
+        feature_columns=cfg.metadata.feature_columns,
         sampling_frequency_hz=cfg.signal.sfreq_hz,
         units=cfg.signal.units,
         channel_labels=cfg.signal.channels,
@@ -53,12 +54,21 @@ def cmd_run(config_path: str | Path, *, run_id: Optional[str] = None) -> dict:
     cfg = load_config(config_path, require_dataset_path=True)
     mapping = _mapping_from_config(cfg)
     res = NeuroVisionPipeline().run(cfg, mapping=mapping, run_id=run_id)
+    ev = res.evaluation_summary
+    headline_bacc = ev.pooled_metrics.balanced_accuracy if ev.pooled_is_oof else ev.mean_fold_balanced_accuracy
+    headline_src = "pooled_oof" if ev.pooled_is_oof else "mean_fold"
     return {
         "run_id": res.run_id,
         "run_dir": str(res.run_dir),
         "model_id": res.model_id,
-        "balanced_accuracy": res.evaluation_summary.pooled_metrics.balanced_accuracy,
-        "claim_level": res.evaluation_summary.permitted_claim.claim_level.value,
+        "balanced_accuracy": headline_bacc,
+        "headline_balanced_accuracy": headline_bacc,
+        "headline_metric_source": headline_src,
+        "pooled_is_oof": ev.pooled_is_oof,
+        "mean_fold_balanced_accuracy": ev.mean_fold_balanced_accuracy,
+        "std_fold_balanced_accuracy": ev.std_fold_balanced_accuracy,
+        "pooled_oof_balanced_accuracy": ev.pooled_metrics.balanced_accuracy if ev.pooled_is_oof else None,
+        "claim_level": ev.permitted_claim.claim_level.value,
     }
 
 
@@ -71,10 +81,19 @@ def cmd_predict(
     trusted_sha256: Optional[str] = None,
     allow_untrusted_artifact: bool = False,
 ) -> dict:
+    """Run CLI prediction; verifies run-local ``.sha256`` sidecar when no explicit trust flag is set.
+
+    Note: A co-located ``.sha256`` sidecar provides run-local integrity metadata,
+    not an independent cryptographic trust anchor for externally supplied artifacts.
+    """
     cfg = load_config(config_path) if config_path else None
+    eff_sha = trusted_sha256
+    if eff_sha is None and not allow_untrusted_artifact:
+        eff_sha = read_artifact_sidecar(model_path)
+
     meta = load_model_artifact(
         model_path,
-        expected_sha256=trusted_sha256,
+        expected_sha256=eff_sha,
         trusted_local=allow_untrusted_artifact,
     ).get("metadata", {})
     if cfg is not None:
@@ -87,7 +106,7 @@ def cmd_predict(
         model_path,
         ing.dataset,
         out_csv=out_csv,
-        expected_sha256=trusted_sha256,
+        expected_sha256=eff_sha,
         trusted_local=allow_untrusted_artifact,
     )
     return {
@@ -106,8 +125,8 @@ def cmd_evaluate(run_dir: str | Path, *, n_boot: int = 200, n_permutations: int 
 
 
 def cmd_compare(run_dirs: list[str | Path], *, metric_name: str = "balanced_accuracy") -> dict:
-    if len(run_dirs) < 2:
-        raise ValueError("compare requires at least 2 run directories")
+    if len(run_dirs) != 2:
+        raise ValueError(f"compare requires exactly 2 run directories, got {len(run_dirs)}")
     bundles = [_load_bundle(Path(d)) for d in run_dirs]
     res = compare_models(bundles[0], bundles[1], metric_name=metric_name)
     return res.model_dump()
@@ -177,8 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--n-boot", type=int, default=200)
     p_eval.add_argument("--n-permutations", type=int, default=0)
 
-    p_cmp = sub.add_parser("compare", help="Compare two compatible run directories")
-    p_cmp.add_argument("run_dirs", nargs="+")
+    p_cmp = sub.add_parser("compare", help="Compare exactly two compatible run directories")
+    p_cmp.add_argument("run_dirs", nargs="+", help="Exactly 2 run directories to compare")
     p_cmp.add_argument("--metric", default="balanced_accuracy")
 
     p_rep = sub.add_parser("report", help="Generate JSON/CSV/Markdown reports for a run directory")

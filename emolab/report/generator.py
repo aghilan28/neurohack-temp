@@ -100,6 +100,8 @@ class ReportGenerator:
         *,
         explanation: Optional[ExplanationResult] = None,
         overwrite: bool = False,
+        model_artifact_path: Optional[str] = None,
+        model_artifact_sha256: Optional[str] = None,
     ) -> ReportArtifact:
         out_dir = Path(run_dir)
         manifest_p = out_dir / "manifest.json"
@@ -129,17 +131,22 @@ class ReportGenerator:
                 w.writerow([idx, fm.n_samples, fm.accuracy, fm.balanced_accuracy, fm.macro_f1, fm.auroc])
         files_sha["folds.csv"] = full_sha256_file(folds_p)
 
+        if model_artifact_path and model_artifact_sha256:
+            files_sha[model_artifact_path] = model_artifact_sha256
+
         # 4. Manifest
-        manifest_p.write_text(
-            canonical_json({
-                "run_id": summary.run_id,
-                "model_id": summary.model_id,
-                "protocol_id": summary.protocol_id,
-                "claim_level": summary.permitted_claim.claim_level.value,
-                "exploratory_only": summary.permitted_claim.exploratory_only,
-                "files": files_sha,
-            }),
-            encoding="utf-8",
-        )
+        manifest_payload: dict[str, Any] = {
+            "run_id": summary.run_id,
+            "model_id": summary.model_id,
+            "protocol_id": summary.protocol_id,
+            "claim_level": summary.permitted_claim.claim_level.value,
+            "exploratory_only": summary.permitted_claim.exploratory_only,
+            "files": files_sha,
+        }
+        if model_artifact_path:
+            manifest_payload["model_artifact_path"] = model_artifact_path
+        if model_artifact_sha256:
+            manifest_payload["model_artifact_sha256"] = model_artifact_sha256
+        manifest_p.write_text(canonical_json(manifest_payload), encoding="utf-8")
         files_sha["manifest.json"] = full_sha256_file(manifest_p)
         return ReportArtifact(run_dir=str(out_dir), files=files_sha)

@@ -197,12 +197,12 @@ def test_journey_f_g_artifact_v2_predict_replay_and_security(tmp_path):
     pipe = NeuroVisionPipeline()
     res = pipe.run(cfg, dataset=ds, run_id="r_v2", runs_dir=tmp_path / "runs")
 
-    # v2 metadata + prediction parity + decoded labels
-    bundle = load_model_artifact(res.model_artifact_path)
+    # v2 metadata + prediction parity + decoded labels (using trusted digest returned by run())
+    bundle = load_model_artifact(res.model_artifact_path, expected_sha256=res.artifact_sha256)
     assert bundle["metadata"]["artifact_version"] == ARTIFACT_VERSION_V2
     assert bundle["metadata"]["channel_names"] == ("C3", "C4", "Cz")
     assert bundle["metadata"]["class_names"] == ("neg", "pos")
-    pred = pipe.predict(res.model_artifact_path, ds)
+    pred = pipe.predict(res.model_artifact_path, ds, expected_sha256=res.artifact_sha256)
     assert set(pred["decoded_labels"]).issubset({"neg", "pos"})
 
     # Channel order mismatch rejected
@@ -212,7 +212,7 @@ def test_journey_f_g_artifact_v2_predict_replay_and_security(tmp_path):
         channels=(chs[1], chs[0], chs[2]), samples=ds.samples,
     )
     with pytest.raises(ModelCompatibilityError, match="Channel names/order mismatch"):
-        pipe.predict(res.model_artifact_path, ds_reordered)
+        pipe.predict(res.model_artifact_path, ds_reordered, expected_sha256=res.artifact_sha256)
 
     # Sampling frequency mismatch rejected
     ds_bad_sf = EEGDataset(
@@ -220,21 +220,23 @@ def test_journey_f_g_artifact_v2_predict_replay_and_security(tmp_path):
         sampling_frequency=Field.known(256.0), units=ds.units, channels=chs, samples=ds.samples,
     )
     with pytest.raises(ModelCompatibilityError, match="Sampling frequency mismatch"):
-        pipe.predict(res.model_artifact_path, ds_bad_sf)
+        pipe.predict(res.model_artifact_path, ds_bad_sf, expected_sha256=res.artifact_sha256)
 
-    # Security: untrusted artifact without expected_sha256 rejected
+    # Security: default library call (trusted_local=False) without expected_sha256 rejected
     with pytest.raises(ArtifactSecurityError):
-        load_model_artifact(res.model_artifact_path, trusted_local=False)
+        load_model_artifact(res.model_artifact_path)
 
     # Security: tampered sha256 rejected
     with pytest.raises(ArtifactSecurityError, match="SHA-256 mismatch"):
         load_model_artifact(res.model_artifact_path, expected_sha256="0" * 64)
 
     # Security: CLI cmd_predict refuses untrusted checksumless artifact by default
+    ext_model = tmp_path / "external_no_sidecar.joblib"
+    ext_model.write_bytes(res.model_artifact_path.read_bytes())
     csv_dummy = tmp_path / "dummy.csv"
     csv_dummy.write_text("f1\n1.0\n", encoding="utf-8")
     with pytest.raises(ArtifactSecurityError):
-        cmd_predict(res.model_artifact_path, csv_dummy)
+        cmd_predict(ext_model, csv_dummy)
 
     # Overwrite protection on save_model_artifact & PredictionExporter
     with pytest.raises(FileExistsError):
@@ -248,16 +250,16 @@ def test_journey_f_g_artifact_v2_predict_replay_and_security(tmp_path):
     with pytest.raises(FileExistsError):
         PredictionExporter().export_csv(exp_p, sample_ids=("a",), y_pred=np.array([0]), class_names=("neg", "pos"))
 
-    # Legacy v1 gate
+    # Legacy v1 gate (explicitly trusted in test to verify v1 version gate)
     v1_path = tmp_path / "v1.joblib"
-    save_model_artifact(
+    v1_sha = save_model_artifact(
         v1_path,
         model=bundle["model"],
         metadata=ModelArtifactMetadata(artifact_version="1.0.0", model_id="L1_LOGREG", family="classical", representation="tabular"),
     )
     with pytest.raises(ModelCompatibilityError, match="Legacy artifact version"):
-        load_model_artifact(v1_path)
-    assert load_model_artifact(v1_path, allow_legacy_v1=True)["metadata"]["artifact_version"] == "1.0.0"
+        load_model_artifact(v1_path, expected_sha256=v1_sha)
+    assert load_model_artifact(v1_path, expected_sha256=v1_sha, allow_legacy_v1=True)["metadata"]["artifact_version"] == "1.0.0"
 
 
 def test_journey_d_h_eegnet_pipeline(tmp_path):

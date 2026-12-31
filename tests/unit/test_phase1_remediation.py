@@ -403,7 +403,8 @@ def test_p1_a12_p1_a13_csv_identity_and_predict_consistency(tmp_path):
         data=np.ones((2, 2)), axes=("samples", "features"), feature_names=("f1", "f2"),
     )
     with pytest.raises(ModelCompatibilityError):
-        NeuroVisionPipeline().predict(runs_dir / "r_csv" / "models" / "L1_LOGREG.joblib", bad_ds)
+        # Explicitly trust the run-local artifact created in this test to verify schema mismatch check
+        NeuroVisionPipeline().predict(runs_dir / "r_csv" / "models" / "L1_LOGREG.joblib", bad_ds, trusted_local=True)
 
 
 def test_p1_a17_p1_a18_p1_a19_p1_a20_lazy_mne_template_powerline_and_qc_persist(eeg_fixture_paths, tmp_path):
