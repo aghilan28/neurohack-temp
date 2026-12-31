@@ -6,12 +6,11 @@ from typing import Optional
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict
-from sklearn.metrics import balanced_accuracy_score
 
 from emolab.splits import PermittedClaim
 
 from .contracts import ModelEvaluationBundle
-from .metrics import ClassificationMetrics, compute_classification_metrics
+from .metrics import ClassificationMetrics, balanced_accuracy_from_arrays, compute_classification_metrics
 from .statistics import (
     BootstrapCIResult,
     ErrorAnalysisReport,
@@ -77,7 +76,7 @@ class EvaluationEngine:
         unit = "group" if not bundle.permitted_claim.exploratory_only else "exploratory_unit"
         ci = group_bootstrap_ci(
             yt, yp, gids,
-            lambda a, b: float(balanced_accuracy_score(a, b)),
+            lambda a, b: balanced_accuracy_from_arrays(a, b),
             metric_name="balanced_accuracy",
             resampling_unit=unit,
             n_boot=n_boot,
@@ -87,7 +86,7 @@ class EvaluationEngine:
         if n_permutations > 0:
             perm = grouped_permutation_test(
                 yt, yp, gids,
-                lambda a, b: float(balanced_accuracy_score(a, b)),
+                lambda a, b: balanced_accuracy_from_arrays(a, b),
                 metric_name="balanced_accuracy",
                 permutation_unit=unit,
                 n_permutations=n_permutations,

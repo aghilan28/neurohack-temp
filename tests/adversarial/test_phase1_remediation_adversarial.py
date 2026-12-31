@@ -74,7 +74,7 @@ def test_adversarial_nested_inner_fold_cannot_touch_outer_test():
         data=rng.normal(size=(16, 4)),
         axes=("samples", "features"),
         samples=samples,
-        labels=np.array([i % 2 for i in range(16)]),
+        labels=np.array([(i // 4) % 2 for i in range(16)]),
     )
     # Valid outer boundary
     outer_b = SplitBoundary(

@@ -291,4 +291,43 @@ def test_group_e_and_f_registry_xgboost_and_hygiene():
             reg.create("L5_XGB")
     assert "checkpoint_path" in FoldPredictionResult.__dataclass_fields__
     assert not Path("foundation/signal_processing/artifacts/detection.py").exists()
-    assert Path("configuration/README.md").exists()
+    assert not Path("configuration").exists()
+
+
+def test_r01_r02_int_labels_and_bytes_identities(tmp_path: Path):
+    # R-01: integer-coded labels [0, 1] under named mapping {"sad": 0, "happy": 1}
+    arr_l, spec = resolve_labels(
+        [0, 1, 0, 1],
+        SemanticMapping(label_mapping={"sad": 0, "happy": 1}, class_names=("sad", "happy")),
+        label_source="test",
+        target_name="emotion",
+    )
+    assert arr_l.tolist() == [0, 1, 0, 1]
+    assert spec is not None and spec.class_names == ("sad", "happy")
+
+    # R-02: NPZ bytes identities decoded cleanly (no "b'NS0'")
+    npz_p = tmp_path / "bytes_ids.npz"
+    np.savez(
+        npz_p,
+        eeg=np.random.default_rng(1).normal(size=(4, 2, 32)),
+        y=np.array([0, 1, 0, 1]),
+        subj=np.array([b"NS0", b"NS0", b"NS1", b"NS1"]),
+        sess=np.array([b"sesA", b"sesA", b"sesB", b"sesB"]),
+    )
+    ing = IngestionService().ingest(
+        npz_p,
+        config=load_config(overrides={"dataset": {"representation": "epoched_eeg"}}),
+        mapping=SemanticMapping(
+            array_key="eeg",
+            label_key="y",
+            subject_key="subj",
+            session_key="sess",
+            label_mapping={"sad": 0, "happy": 1},
+            class_names=("sad", "happy"),
+            sampling_frequency_hz=128.0,
+            channel_labels=("C3", "C4"),
+        ),
+    )
+    assert [s.subject_id.value for s in ing.dataset.samples] == ["NS0", "NS0", "NS1", "NS1"]
+    assert [s.session_id.value for s in ing.dataset.samples] == ["sesA", "sesA", "sesB", "sesB"]
+    assert ing.dataset.labels.tolist() == [0, 1, 0, 1]

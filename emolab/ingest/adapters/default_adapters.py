@@ -27,6 +27,7 @@ from .base import (
     BaseDatasetAdapter,
     MappingProposal,
     SemanticMapping,
+    decode_identity_value,
     load_sidecar_json,
     normalize_label_token,
     resolve_labels,
@@ -441,11 +442,11 @@ class ArrayEEGAdapter(BaseDatasetAdapter):
         if any(s is not None for s in (subj_seq, sess_seq, trial_seq, stim_seq, grp_seq)) or labels_arr is not None:
             s_list: list[SampleRef] = []
             for idx in range(n_obs):
-                subj_f = Field.known(str(subj_seq[idx]), source="array") if subj_seq is not None and subj_seq[idx] is not None else Field.missing("no subject_id")
-                sess_f = Field.known(str(sess_seq[idx]), source="array") if sess_seq is not None and sess_seq[idx] is not None else Field.missing("no session_id")
-                trial_f = Field.known(str(trial_seq[idx]), source="array") if trial_seq is not None and trial_seq[idx] is not None else Field.missing("no trial_id")
-                stim_f = Field.known(str(stim_seq[idx]), source="array") if stim_seq is not None and stim_seq[idx] is not None else Field.not_applicable("stimulus_id not supplied")
-                grp_f = Field.known(str(grp_seq[idx]), source="array") if grp_seq is not None and grp_seq[idx] is not None else Field.not_applicable("group_id not supplied")
+                subj_f = Field.known(decode_identity_value(subj_seq[idx]), source="array") if subj_seq is not None and subj_seq[idx] is not None else Field.missing("no subject_id")
+                sess_f = Field.known(decode_identity_value(sess_seq[idx]), source="array") if sess_seq is not None and sess_seq[idx] is not None else Field.missing("no session_id")
+                trial_f = Field.known(decode_identity_value(trial_seq[idx]), source="array") if trial_seq is not None and trial_seq[idx] is not None else Field.missing("no trial_id")
+                stim_f = Field.known(decode_identity_value(stim_seq[idx]), source="array") if stim_seq is not None and stim_seq[idx] is not None else Field.not_applicable("stimulus_id not supplied")
+                grp_f = Field.known(decode_identity_value(grp_seq[idx]), source="array") if grp_seq is not None and grp_seq[idx] is not None else Field.not_applicable("group_id not supplied")
                 s_list.append(SampleRef(
                     sample_id=f"arr_{idx}",
                     subject_id=subj_f,

@@ -30,7 +30,6 @@ CORE_REQUIRED = {
     "PyYAML": "6.0.2",
     "pydantic": "2.7.4",
     "joblib": "1.4.2",
-    "matplotlib": "3.11.2",
     "pytest": "9.0.3",
     "ruff": "0.9.6",
 }

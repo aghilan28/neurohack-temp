@@ -171,6 +171,13 @@ def load_sidecar_json(payload: RawPayload, mapping: SemanticMapping) -> dict[str
     return {}
 
 
+def decode_identity_value(val: object) -> str:
+    """Decode bytes/scalar identity values to clean UTF-8 strings without altering case."""
+    if isinstance(val, (bytes, bytearray, np.bytes_)):
+        return bytes(val).decode("utf-8", errors="replace").strip()
+    return str(val).strip()
+
+
 def normalize_label_token(val: object) -> str:
     """Normalize bytes, float ``.0``, integer, and whitespace-padded label tokens."""
     if isinstance(val, (bytes, bytearray, np.bytes_)):
@@ -194,11 +201,27 @@ def resolve_labels(
     """Resolve raw label values against ``mapping.label_mapping`` or integer class coding."""
     if mapping.label_mapping:
         norm_map = {normalize_label_token(k): int(v) for k, v in mapping.label_mapping.items()}
+        valid_int_ids = set(norm_map.values())
         norm_vals = [normalize_label_token(v) for v in raw_vals]
-        unknown = sorted({t for t in norm_vals if t not in norm_map})
+        resolved_ids: list[int] = []
+        unknown: list[str] = []
+        for raw, tok in zip(raw_vals, norm_vals):
+            if tok in norm_map:
+                resolved_ids.append(norm_map[tok])
+            elif (
+                not isinstance(raw, (bool, np.bool_))
+                and (
+                    isinstance(raw, (int, np.integer))
+                    or (isinstance(raw, (float, np.floating)) and np.isfinite(raw) and float(raw).is_integer())
+                )
+                and int(raw) in valid_int_ids
+            ):
+                resolved_ids.append(int(raw))
+            else:
+                unknown.append(tok)
         if unknown:
-            raise MappingValidationError(f"Unmapped label values in {label_source!r}: {unknown}")
-        labels_arr = np.array([norm_map[t] for t in norm_vals], dtype=np.int64)
+            raise MappingValidationError(f"Unmapped label values in {label_source!r}: {sorted(set(unknown))}")
+        labels_arr = np.array(resolved_ids, dtype=np.int64)
         c_names = mapping.class_names or tuple(
             sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k])
         )

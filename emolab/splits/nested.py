@@ -74,6 +74,10 @@ def generate_inner_folds(
             raise LeakageError("Nested inner fold indices must be strictly contained within outer train_indices")
         if set(abs_tr) & outer_te_set or set(abs_val) & outer_te_set:
             raise LeakageError("Nested inner fold accessed outer test indices")
+        if np.unique(np.asarray(dataset.labels)[list(abs_tr)]).size < 2:
+            raise SplitEligibilityError(
+                f"Nested inner fold {idx} of outer fold {outer_ctx.boundary.fold_id} has < 2 training classes"
+            )
         ib = SplitBoundary(
             experiment_id=outer_ctx.boundary.experiment_id,
             protocol_id=f"{outer_ctx.boundary.protocol_id}_inner",

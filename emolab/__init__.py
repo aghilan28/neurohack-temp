@@ -10,14 +10,14 @@ from .pipeline import NeuroVisionPipeline, RunResult  # noqa: E402
 
 
 def _resolve_version() -> str:
-    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
-    if pyproject.exists():
-        m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
-        if m:
-            return m.group(1)
     try:
         return _pkg_version("neurohack-emolab")
     except PackageNotFoundError:
+        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        if pyproject.exists():
+            m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
+            if m:
+                return m.group(1)
         return "0.2.0rc2"
 
 

@@ -46,6 +46,17 @@ class ClassificationMetrics(BaseModel):
     warnings: tuple[str, ...] = ()
 
 
+def balanced_accuracy_from_arrays(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    """Compute balanced accuracy from confusion-matrix per-class recalls without sklearn warnings."""
+    yt = np.asarray(y_true, dtype=int)
+    yp = np.asarray(y_pred, dtype=int)
+    n_cls = int(max(yt.max(initial=0), yp.max(initial=0)) + 1)
+    cm = np.asarray(foundation_confusion_matrix(yt, yp, n_cls), dtype=np.float64)
+    row_sums = cm.sum(axis=1)
+    present_mask = row_sums > 0
+    return float(np.mean(np.diag(cm)[present_mask] / row_sums[present_mask])) if present_mask.any() else 0.0
+
+
 def compute_classification_metrics(
     y_true: np.ndarray,
     y_pred: np.ndarray,

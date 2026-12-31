@@ -1,7 +1,3 @@
-# Optional scientific / model packages (not required for core foundation)
-PyWavelets==1.8.0
-antropy==0.1.9
-pyriemann==0.7
-xgboost==2.0.3
-lightgbm==4.6.0
-# torch==2.3.1  # CPU-only optional; excluded from core due to size & Windows MAX_PATH
+# Optional model backends (installed via pyproject extras: pip install -e ".[dl,xgb]")
+xgboost>=2.0,<3.0
+# torch>=2.2,<3.0  # Install via pyproject [dl] extra or CPU index: --index-url https://download.pytorch.org/whl/cpu
