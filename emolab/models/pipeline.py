@@ -1,0 +1,125 @@
+"""Single training choke point enforcing Phase 6 FoldContext and FitLedger."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Optional
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler
+
+from emolab.splits import FoldContext, OperationCategory
+
+from .base import BaseEmotionModel, ModelRegistry
+from .registry import create_default_model_registry
+
+
+class FoldTrainingConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, protected_namespaces=())
+
+    model_id: str
+    model_params: dict[str, Any] = {}
+    impute_missing: bool = True
+    scale_features: bool = True
+
+
+@dataclass(frozen=True)
+class FoldPredictionResult:
+    fold_id: int
+    protocol_id: str
+    model_id: str
+    test_indices: tuple[int, ...]
+    test_sample_ids: tuple[str, ...]
+    y_true: Optional[np.ndarray]
+    y_pred: np.ndarray
+    y_proba: Optional[np.ndarray]
+    fitted_model: BaseEmotionModel
+    fitted_imputer: Optional[SimpleImputer]
+    fitted_scaler: Optional[StandardScaler]
+    fit_ledger_entries: int
+
+
+class FoldTrainingPipeline:
+    """Only approved model-fitting entry point; enforces Phase 6 guard_fit()."""
+
+    def __init__(self, registry: Optional[ModelRegistry] = None) -> None:
+        self.registry = registry or create_default_model_registry()
+
+    def fit_predict(
+        self,
+        *,
+        X: np.ndarray,
+        y: np.ndarray,
+        fold_ctx: FoldContext,
+        cfg: FoldTrainingConfig,
+        representation: str = "tabular",
+    ) -> FoldPredictionResult:
+        self.registry.check_compatibility(cfg.model_id, representation)
+        model = self.registry.create(cfg.model_id, **cfg.model_params)
+
+        test_idx = list(fold_ctx.boundary.test_indices)
+        X_te = X[test_idx]
+        y_te = y[test_idx] if y is not None else None
+
+        imputer: Optional[SimpleImputer] = None
+        scaler: Optional[StandardScaler] = None
+
+        if representation == "tabular":
+            # Step 1: Fold-local imputation
+            if cfg.impute_missing:
+                with fold_ctx.guard_fit(
+                    X, y, component_name="SimpleImputer", operation_category=OperationCategory.LEARNED_TRANSFORM
+                ) as g:
+                    imputer = SimpleImputer(strategy="median")
+                    X_tr_imp = imputer.fit_transform(g.X_train)
+                X_te = imputer.transform(X_te)
+            else:
+                X_tr_imp = X[list(fold_ctx.boundary.train_indices)]
+
+            # Step 2: Fold-local scaling
+            if cfg.scale_features:
+                with fold_ctx.guard_fit(
+                    X, y, component_name="StandardScaler", operation_category=OperationCategory.LEARNED_TRANSFORM
+                ) as g:
+                    scaler = StandardScaler()
+                    X_tr_final = scaler.fit_transform(X_tr_imp)
+                X_te = scaler.transform(X_te)
+            else:
+                X_tr_final = X_tr_imp
+
+            # Step 3: Fold-local model fit
+            with fold_ctx.guard_fit(
+                X, y, component_name=cfg.model_id, operation_category=OperationCategory.MODEL_FIT
+            ) as g:
+                model.fit(X_tr_final, g.y_train)
+        else:
+            # Covariance / SPD representation: no tabular imputer/scaler
+            with fold_ctx.guard_fit(
+                X, y, component_name=cfg.model_id, operation_category=OperationCategory.MODEL_FIT
+            ) as g:
+                model.fit(g.X_train, g.y_train)
+
+        y_pred = model.predict(X_te)
+        y_proba = model.predict_proba(X_te) if model.spec.supports_proba and cfg.model_params.get("probability", True) else None
+
+        fold_ctx.ledger.assert_fold_clean(
+            fold_ctx.boundary.fold_id,
+            required_components=(cfg.model_id,),
+        )
+
+        return FoldPredictionResult(
+            fold_id=fold_ctx.boundary.fold_id,
+            protocol_id=fold_ctx.boundary.protocol_id,
+            model_id=cfg.model_id,
+            test_indices=fold_ctx.boundary.test_indices,
+            test_sample_ids=fold_ctx.boundary.test_sample_ids,
+            y_true=y_te,
+            y_pred=y_pred,
+            y_proba=y_proba,
+            fitted_model=model,
+            fitted_imputer=imputer,
+            fitted_scaler=scaler,
+            fit_ledger_entries=len(fold_ctx.ledger.entries_for_fold(fold_ctx.boundary.fold_id)),
+        )

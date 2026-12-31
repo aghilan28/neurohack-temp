@@ -1,0 +1,177 @@
+"""Internal NumPy/SciPy Riemannian SPD classifiers (MDM and Tangent-Space + LogReg).
+
+Note: Implemented directly with ``numpy.linalg.eigh`` (explicitly distinct from
+``pyriemann``, which is an optional dependency not installed in core ``.venv``).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+
+from .base import BaseEmotionModel, ModelSpec
+from .exceptions import ModelNotFittedError, ModelValidationError, RiemannianNumericalError
+
+_EIG_FLOOR = 1e-12
+
+
+def validate_spd_batch(X: np.ndarray, *, atol: float = 1e-10) -> np.ndarray:
+    """Validate ``(N, C, C)`` symmetric positive-definite matrices."""
+    if not isinstance(X, np.ndarray) or X.ndim != 3 or X.shape[0] == 0 or X.shape[1] != X.shape[2]:
+        raise RiemannianNumericalError(
+            f"Expected (N, C, C) covariance tensor, got shape {getattr(X, 'shape', None)}"
+        )
+    if not np.isfinite(X).all():
+        raise RiemannianNumericalError("Covariance matrices contain NaN or Inf")
+    for i in range(X.shape[0]):
+        m = X[i]
+        if not np.allclose(m, m.T, atol=atol):
+            raise RiemannianNumericalError(f"Covariance matrix at index {i} is not symmetric")
+        eigvals = np.linalg.eigvalsh(0.5 * (m + m.T))
+        if np.min(eigvals) <= _EIG_FLOOR:
+            raise RiemannianNumericalError(
+                f"Covariance matrix at index {i} is not strictly positive definite (min_eig={np.min(eigvals):.3e})"
+            )
+    return X
+
+
+def _logm_spd(mat: np.ndarray) -> np.ndarray:
+    vals, vecs = np.linalg.eigh(0.5 * (mat + mat.T))
+    vals = np.maximum(vals, _EIG_FLOOR)
+    return (vecs * np.log(vals)) @ vecs.T
+
+
+def _expm_sym(mat: np.ndarray) -> np.ndarray:
+    vals, vecs = np.linalg.eigh(0.5 * (mat + mat.T))
+    return (vecs * np.exp(vals)) @ vecs.T
+
+
+def _inv_sqrt_spd(mat: np.ndarray) -> np.ndarray:
+    vals, vecs = np.linalg.eigh(0.5 * (mat + mat.T))
+    vals = np.maximum(vals, _EIG_FLOOR)
+    return (vecs * (1.0 / np.sqrt(vals))) @ vecs.T
+
+
+def _log_euclidean_mean(mats: np.ndarray) -> np.ndarray:
+    logs = np.mean([_logm_spd(m) for m in mats], axis=0)
+    return _expm_sym(logs)
+
+
+def _airm_distance(A: np.ndarray, B: np.ndarray) -> float:
+    inv_sqrt_a = _inv_sqrt_spd(A)
+    mid = inv_sqrt_a @ B @ inv_sqrt_a
+    vals = np.linalg.eigvalsh(0.5 * (mid + mid.T))
+    vals = np.maximum(vals, _EIG_FLOOR)
+    return float(np.sqrt(np.sum(np.log(vals) ** 2)))
+
+
+def _tangent_map(mats: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    inv_sqrt_ref = _inv_sqrt_spd(ref)
+    c = ref.shape[0]
+    tri_idx = np.triu_indices(c)
+    sqrt2 = np.sqrt(2.0)
+    weights = np.where(tri_idx[0] == tri_idx[1], 1.0, sqrt2)
+    out = []
+    for m in mats:
+        whitened = inv_sqrt_ref @ m @ inv_sqrt_ref
+        log_w = _logm_spd(whitened)
+        out.append(log_w[tri_idx] * weights)
+    return np.asarray(out, dtype=np.float64)
+
+
+class RiemannianMDMModel(BaseEmotionModel):
+    """Minimum Distance to Mean on the SPD manifold (Log-Euclidean mean + AIRM distance)."""
+
+    spec = ModelSpec(
+        model_id="L6_MDM",
+        family="riemannian",
+        required_representation="covariance",
+        supports_proba=True,
+        required_packages=("numpy", "scipy"),
+        description="Riemannian Minimum Distance to Mean (internal NumPy/SciPy SPD)",
+    )
+
+    def __init__(self, **params: Any) -> None:
+        super().__init__(**params)
+        self._class_means: dict[Any, np.ndarray] = {}
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "RiemannianMDMModel":
+        validate_spd_batch(X)
+        if len(y) != X.shape[0]:
+            raise ModelValidationError(f"X count ({X.shape[0]}) != len(y) ({len(y)})")
+        classes = np.unique(y)
+        if classes.size < 2:
+            raise ModelValidationError("RiemannianMDM requires >= 2 classes")
+        self._class_means = {c: _log_euclidean_mean(X[y == c]) for c in classes}
+        self._classes = classes
+        self._fitted = True
+        return self
+
+    def _distances(self, X: np.ndarray) -> np.ndarray:
+        validate_spd_batch(X)
+        dists = np.zeros((X.shape[0], len(self._classes)), dtype=np.float64)
+        for i in range(X.shape[0]):
+            for j, c in enumerate(self._classes):
+                dists[i, j] = _airm_distance(X[i], self._class_means[c])
+        return dists
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        if not self._fitted:
+            raise ModelNotFittedError("L6_MDM is not fitted")
+        dists = self._distances(X)
+        return np.asarray(self._classes[np.argmin(dists, axis=1)])
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        if not self._fitted:
+            raise ModelNotFittedError("L6_MDM is not fitted")
+        dists = self._distances(X)
+        # Softmax over negative distances (temperature=1.0)
+        neg_d = -dists
+        neg_d -= np.max(neg_d, axis=1, keepdims=True)
+        exp_d = np.exp(neg_d)
+        return exp_d / np.sum(exp_d, axis=1, keepdims=True)
+
+
+class RiemannianTangentSpaceModel(BaseEmotionModel):
+    """Tangent-space projection around training SPD reference + LogisticRegression."""
+
+    spec = ModelSpec(
+        model_id="L6_TS",
+        family="riemannian",
+        required_representation="covariance",
+        supports_proba=True,
+        required_packages=("numpy", "scikit-learn"),
+        description="Riemannian Tangent Space + Logistic Regression (internal NumPy/SciPy SPD)",
+    )
+
+    def __init__(self, C: float = 1.0, max_iter: int = 1000, random_state: int = 42, **params: Any) -> None:
+        super().__init__(C=C, max_iter=max_iter, random_state=random_state, **params)
+        self._ref: Optional[np.ndarray] = None
+        self._clf = LogisticRegression(C=C, max_iter=max_iter, class_weight="balanced", random_state=random_state)
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "RiemannianTangentSpaceModel":
+        validate_spd_batch(X)
+        if len(y) != X.shape[0]:
+            raise ModelValidationError(f"X count ({X.shape[0]}) != len(y) ({len(y)})")
+        if np.unique(y).size < 2:
+            raise ModelValidationError("RiemannianTangentSpace requires >= 2 classes")
+        self._ref = _log_euclidean_mean(X)
+        X_ts = _tangent_map(X, self._ref)
+        self._clf.fit(X_ts, y)
+        self._classes = np.asarray(self._clf.classes_)
+        self._fitted = True
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        if not self._fitted or self._ref is None:
+            raise ModelNotFittedError("L6_TS is not fitted")
+        validate_spd_batch(X)
+        return np.asarray(self._clf.predict(_tangent_map(X, self._ref)))
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        if not self._fitted or self._ref is None:
+            raise ModelNotFittedError("L6_TS is not fitted")
+        validate_spd_batch(X)
+        return np.asarray(self._clf.predict_proba(_tangent_map(X, self._ref)), dtype=np.float64)
