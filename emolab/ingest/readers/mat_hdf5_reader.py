@@ -90,7 +90,7 @@ class MatReader(BaseReader):
                                 context={"path": path, "available": sorted(inventory.keys())},
                             )
                         val = mat_dict[k]
-                        if isinstance(val, np.ndarray) and np.issubdtype(val.dtype, np.number):
+                        if isinstance(val, np.ndarray) and (np.issubdtype(val.dtype, np.number) or val.dtype.kind in {"U", "S"}):
                             named_arrays[k] = val
             except ReaderExecutionError:
                 raise
@@ -168,7 +168,7 @@ class Hdf5Reader(BaseReader):
                                 context={"path": path, "available": sorted(inventory.keys())},
                             )
                         arr = np.asarray(hf[k])
-                        if np.issubdtype(arr.dtype, np.number):
+                        if np.issubdtype(arr.dtype, np.number) or arr.dtype.kind in {"U", "S"}:
                             named_arrays[k] = arr
         except ReaderExecutionError:
             raise

@@ -164,24 +164,43 @@ class _BaseTorchModel(BaseEmotionModel):
             encoded.append(self._label_to_idx[val])
         return np.asarray(encoded, dtype=np.int64)
 
-    def fit(self, X: np.ndarray, y: np.ndarray, *, epochs: int = 10, lr: float = 1e-3, batch_size: int = 16, seed: int = 42) -> "_BaseTorchModel":
+    def fit(
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+        *,
+        epochs: int = 10,
+        lr: float = 1e-3,
+        batch_size: int = 16,
+        seed: int = 42,
+        device: str = "cpu",
+        shuffle: bool = True,
+    ) -> "_BaseTorchModel":
         """Perform genuine PyTorch optimization on (X, y); only marks fitted after training succeeds."""
+        if device == "cuda" and not torch.cuda.is_available():
+            raise ModelValidationError("device='cuda' requested but CUDA is not available")
+        dev = torch.device("cuda" if (device in {"cuda", "auto"} and torch.cuda.is_available()) else "cpu")
         self.init_module(X, y)
         y_enc = self.encode_labels(y)
         torch.manual_seed(seed)
+        rng = np.random.default_rng(seed)
         arr = X[:, None, :, :] if X.ndim == 3 else np.transpose(X, (0, 3, 1, 2))
-        X_t = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32))
-        y_t = torch.from_numpy(y_enc)
+        self._module = self._module.to(dev)
         opt = torch.optim.AdamW(self._module.parameters(), lr=lr)
         crit = nn.CrossEntropyLoss()
         self._module.train()
-        n = X_t.shape[0]
+        n = arr.shape[0]
         for _ in range(epochs):
+            order = rng.permutation(n) if shuffle else np.arange(n)
             for start in range(0, n, batch_size):
+                idx = order[start : start + batch_size]
+                xb = torch.from_numpy(np.ascontiguousarray(arr[idx], dtype=np.float32)).to(dev)
+                yb = torch.from_numpy(y_enc[idx]).to(dev)
                 opt.zero_grad()
-                loss = crit(self._module(X_t[start : start + batch_size]), y_t[start : start + batch_size])
+                loss = crit(self._module(xb), yb)
                 loss.backward()
                 opt.step()
+        self._module = self._module.cpu()
         self._fitted = True
         return self
 
@@ -189,17 +208,26 @@ class _BaseTorchModel(BaseEmotionModel):
         probs = self.predict_proba(X)
         return np.asarray(self._classes[np.argmax(probs, axis=1)])
 
-    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+    def predict_proba(self, X: np.ndarray, *, batch_size: int = 256, device: str = "cpu") -> np.ndarray:
         if not self._fitted or self._module is None:
             raise ModelNotFittedError(f"{self.spec.model_id} is not fitted")
+        if X.shape[0] == 0:
+            raise ModelValidationError("Cannot predict on empty input array")
         validate_dl_tensor_and_labels(X, expected_channels=self._n_channels, expected_timepoints=self._n_timepoints)
+        if device == "cuda" and not torch.cuda.is_available():
+            raise ModelValidationError("device='cuda' requested but CUDA is not available")
+        dev = torch.device("cuda" if (device in {"cuda", "auto"} and torch.cuda.is_available()) else "cpu")
         arr = X[:, None, :, :] if X.ndim == 3 else np.transpose(X, (0, 3, 1, 2))
+        self._module = self._module.to(dev)
         self._module.eval()
+        chunks: list[np.ndarray] = []
         with torch.no_grad():
-            t = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32))
-            logits = self._module(t)
-            probs = torch.softmax(logits, dim=-1).cpu().numpy()
-        return np.asarray(probs, dtype=np.float64)
+            for start in range(0, arr.shape[0], batch_size):
+                t = torch.from_numpy(np.ascontiguousarray(arr[start : start + batch_size], dtype=np.float32)).to(dev)
+                logits = self._module(t)
+                chunks.append(torch.softmax(logits, dim=-1).cpu().numpy())
+        self._module = self._module.cpu()
+        return np.asarray(np.concatenate(chunks, axis=0), dtype=np.float64)
 
 
 class EEGNetModel(_BaseTorchModel):

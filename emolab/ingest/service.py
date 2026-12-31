@@ -154,28 +154,72 @@ class IngestionService:
                 file_provs.append({"path": cand.path, "sha256": ds_i.provenance.source_sha256 if ds_i.provenance else None})
 
             ref = datasets[0]
-            if ref.representation_type == RepresentationType.CONTINUOUS_EEG:
-                raise IngestionValidationError(
-                    "Multi-file directory aggregation supports pre_extracted_features and epoched_eeg; "
-                    "continuous_eeg files must be windowed first"
-                )
-            for other in datasets[1:]:
+            for f_idx, other in enumerate(datasets[1:], start=1):
+                offending = candidates[f_idx].path
                 if other.representation_type != ref.representation_type:
                     raise IngestionValidationError(
-                        f"Mixed representations in directory: {ref.representation_type.value} vs {other.representation_type.value}"
+                        f"Mixed representations in directory ({offending}): {ref.representation_type.value} vs {other.representation_type.value}"
                     )
                 if other.sampling_frequency.value != ref.sampling_frequency.value:
                     raise IngestionValidationError(
-                        f"Mismatched sampling_frequency in directory: {ref.sampling_frequency.value} vs {other.sampling_frequency.value}"
+                        f"Mismatched sampling_frequency in directory ({offending}): {ref.sampling_frequency.value} vs {other.sampling_frequency.value}"
                     )
                 if tuple(c.original_label for c in other.channels) != tuple(c.original_label for c in ref.channels):
-                    raise IngestionValidationError("Mismatched channel schemas across directory files")
+                    raise IngestionValidationError(f"Mismatched channel names/order in directory ({offending})")
+                if tuple(c.channel_type for c in other.channels) != tuple(c.channel_type for c in ref.channels):
+                    raise IngestionValidationError(f"Mismatched channel types in directory ({offending})")
+                if other.units.value != ref.units.value:
+                    raise IngestionValidationError(f"Mismatched units in directory ({offending}): {ref.units.value} vs {other.units.value}")
                 if other.feature_names != ref.feature_names:
-                    raise IngestionValidationError("Mismatched feature_names across directory files")
-                if other.data.shape[1:] != ref.data.shape[1:]:
-                    raise IngestionValidationError(f"Mismatched sample shape in directory: {ref.data.shape[1:]} vs {other.data.shape[1:]}")
-                if (other.labels is None) != (ref.labels is None):
-                    raise IngestionValidationError("Mixed labeled and unlabeled files in directory")
+                    raise IngestionValidationError(f"Mismatched feature_names in directory ({offending})")
+                if (other.label_spec is None) != (ref.label_spec is None) or (
+                    other.label_spec and ref.label_spec and other.label_spec.class_names != ref.label_spec.class_names
+                ):
+                    raise IngestionValidationError(f"Mismatched label_spec in directory ({offending})")
+
+            if ref.representation_type == RepresentationType.CONTINUOUS_EEG:
+                from emolab.prep import WindowingConfig, WindowingEngine
+                w_sec = config.features.window_sec if config else 4.0
+                w_ov = config.features.overlap if config else 0.5
+                w_cfg = WindowingConfig(window_sec=w_sec, overlap=w_ov)
+                we = WindowingEngine()
+                windowed_list: list[EEGDataset] = []
+                for f_idx, ds_c in enumerate(datasets):
+                    fpath = candidates[f_idx].path
+                    has_ev = bool(ds_c.metadata.get("event_annotations") and ds_c.metadata.get("label_mapping_resolved"))
+                    if effective_mapping.require_labels and ds_c.labels is None and not has_ev:
+                        raise IngestionValidationError(
+                            f"Unlabeled continuous recording in supervised directory: {fpath}"
+                        )
+                    if has_ev:
+                        w_ds = we.segment_by_annotations(
+                            ds_c, w_cfg, ds_c.metadata["event_annotations"], ds_c.metadata["label_mapping_resolved"]
+                        ).dataset
+                    else:
+                        w_ds = we.segment(ds_c, w_cfg).dataset
+                    prefix = f"f{f_idx}_{Path(fpath).stem}::"
+                    prefixed_w_samples = tuple(
+                        SampleRef(
+                            sample_id=f"{prefix}{s.sample_id}",
+                            subject_id=s.subject_id,
+                            session_id=s.session_id,
+                            trial_id=s.trial_id,
+                            stimulus_id=s.stimulus_id,
+                            window_id=s.window_id,
+                            group_id=s.group_id,
+                        )
+                        for s in w_ds.samples
+                    )
+                    windowed_list.append(replace(w_ds, samples=prefixed_w_samples))
+                datasets = windowed_list
+                ref = datasets[0]
+            else:
+                for f_idx, other in enumerate(datasets[1:], start=1):
+                    offending = candidates[f_idx].path
+                    if other.data.shape[1:] != ref.data.shape[1:]:
+                        raise IngestionValidationError(f"Mismatched sample shape in directory ({offending}): {ref.data.shape[1:]} vs {other.data.shape[1:]}")
+                    if (other.labels is None) != (ref.labels is None):
+                        raise IngestionValidationError(f"Mixed labeled and unlabeled files in directory ({offending})")
 
             merged_data = np.concatenate([d.data for d in datasets], axis=0)
             merged_labels = np.concatenate([d.labels for d in datasets], axis=0) if ref.labels is not None else None

@@ -13,6 +13,16 @@ dataset:
   dataset_id: "unspecified"
   representation: null            # null | "continuous_eeg" | "epoched_eeg" | "pre_extracted_features"
   adapter_id: null
+  # Optional array/sidecar mapping (for NPZ, MAT, HDF5, or sidecar-labelled EDF):
+  # array_key: "eeg"              # NPZ/MAT/HDF5 signal array key
+  # label_key: "y"                # NPZ/MAT/HDF5 label array key
+  # subject_key: "subj"           # NPZ/MAT/HDF5 subject ID array key
+  # session_key: "session"        # Optional session ID array key
+  # trial_key: "trial"            # Optional trial ID array key
+  # stimulus_key: "stimulus"      # Optional stimulus ID array key
+  # group_key: "group"            # Optional group ID array key
+  # sidecar_path: null            # Optional JSON sidecar path
+  # require_labels: false         # Set true to reject unlabeled recordings
 
 metadata:
   subject_field: null

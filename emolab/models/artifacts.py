@@ -30,11 +30,13 @@ class ModelArtifactMetadata(BaseModel):
     units: Optional[str] = None
     preprocessing_config: dict[str, Any] = {}
     feature_config: dict[str, Any] = {}
+    signal_config: dict[str, Any] = {}
     label_spec: Optional[dict[str, Any]] = None
     class_names: tuple[str, ...] = ()
     class_ids: tuple[int, ...] = ()
     model_params: dict[str, Any] = {}
     serialization_format: str = "joblib_trusted_local"
+    artifact_policy: str = "last_outer_fold"
     protocol_id: str = ""
     fold_id: int = 0
     dataset_fingerprint: str = ""

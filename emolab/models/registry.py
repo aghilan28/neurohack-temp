@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from importlib.util import find_spec
-
 from .base import ModelRegistry, ModelSpec
 from .classical import (
     LogisticRegressionModel,
@@ -28,8 +26,7 @@ def create_default_model_registry() -> ModelRegistry:
     reg.register(RiemannianMDMModel.spec, RiemannianMDMModel)
     reg.register(RiemannianTangentSpaceModel.spec, RiemannianTangentSpaceModel)
 
-    # Optional boosting: only available if xgboost is actually installed
-    xgb_available = find_spec("xgboost") is not None
+    # Optional boosting: honest availability invariant (available == (factory is not None))
     reg.register(
         ModelSpec(
             model_id="L5_XGB",
@@ -37,8 +34,8 @@ def create_default_model_registry() -> ModelRegistry:
             required_representation="tabular",
             supports_proba=True,
             required_packages=("xgboost",),
-            available=xgb_available,
-            description="XGBoost classifier (optional; deferred when xgboost not installed)",
+            available=False,
+            description="XGBoost classifier (unavailable: no wrapper/dependency in core .venv)",
         ),
         factory=None,
     )

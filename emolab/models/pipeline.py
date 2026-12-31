@@ -29,6 +29,7 @@ class FoldTrainingConfig(BaseModel):
     device: str = "cpu"
     seed: int = 42
     max_train_seconds: Optional[float] = None
+    checkpoint_dir: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -108,7 +109,8 @@ class FoldTrainingPipeline:
             dl_cfg = DLTrainingConfig(
                 device=cfg.device,
                 seed=cfg.seed,
-                **{k: v for k, v in cfg.model_params.items() if k in DLTrainingConfig.model_fields},
+                checkpoint_dir=cfg.checkpoint_dir or cfg.model_params.get("checkpoint_dir"),
+                **{k: v for k, v in cfg.model_params.items() if k in DLTrainingConfig.model_fields and k not in {"device", "seed", "checkpoint_dir"}},
             )
             PyTorchTrainer().train_fold(
                 model=model,

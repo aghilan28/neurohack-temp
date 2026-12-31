@@ -75,6 +75,7 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
         labels_arr = None
         label_spec = None
         samples: list[SampleRef] = []
+        matched: list[dict[str, object]] = []
         sidecar: dict[str, object] = {}
         if mapping.sidecar_path:
             sp = Path(mapping.sidecar_path)
@@ -112,17 +113,29 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
             else:
                 labels_arr = np.asarray(raw_vals)
         elif payload.annotations and mapping.label_mapping:
-            matched = [a for a in payload.annotations if str(a.get("description", "")) in mapping.label_mapping]
+            norm_anns = []
+            for ann in payload.annotations:
+                if isinstance(ann, dict):
+                    norm_anns.append({
+                        "onset_sec": float(ann.get("onset_sec", ann.get("onset", 0.0))),
+                        "duration_sec": float(ann.get("duration_sec", ann.get("duration", 0.0))),
+                        "description": str(ann.get("description", "")).strip(),
+                    })
+                elif isinstance(ann, (tuple, list)) and len(ann) >= 3:
+                    norm_anns.append({
+                        "onset_sec": float(ann[0]),
+                        "duration_sec": float(ann[1]),
+                        "description": str(ann[2]).strip(),
+                    })
+            matched = [a for a in norm_anns if a["description"] in mapping.label_mapping]
             if matched:
-                # Validate event timing against recording duration
                 n_samp = payload.data.shape[1]
                 sf = float(sfreq.value) if sfreq.value else None
                 for a in matched:
-                    onset = float(a.get("onset_sec", 0.0))
+                    onset = a["onset_sec"]
                     if onset < 0 or (sf is not None and onset * sf > n_samp):
                         raise MappingValidationError(f"Event onset {onset}s out of signal bounds [0, {n_samp / sf if sf else '?'}s]")
-                raw_vals = [str(a["description"]) for a in matched]
-                labels_arr = np.array([mapping.label_mapping[v] for v in raw_vals], dtype=np.int64)
+                raw_vals = [a["description"] for a in matched]
                 c_names = mapping.class_names or tuple(sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k]))
                 label_spec = LabelSpec(
                     target_name=mapping.label_field or "event_label",
@@ -133,6 +146,8 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
                     class_ids=tuple(range(len(c_names))),
                     label_source="container_annotations",
                 )
+                if len(matched) == 1:
+                    labels_arr = np.array([mapping.label_mapping[raw_vals[0]]], dtype=np.int64)
 
         if "subject_id" in sidecar:
             subj_val = str(sidecar["subject_id"])
@@ -145,11 +160,17 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
                 )
             ]
 
-        if mapping.require_labels and labels_arr is None:
+        has_event_supervision = bool(payload.annotations and mapping.label_mapping and label_spec is not None)
+        if mapping.require_labels and labels_arr is None and not has_event_supervision:
             raise MappingValidationError(
                 f"Supervised ingestion of {Path(payload.source_path).name} requires usable labels, "
                 "mapped container annotations, or a label sidecar"
             )
+
+        meta_dict: dict[str, object] = {"annotations": payload.annotations, "raw_metadata": payload.raw_metadata}
+        if has_event_supervision:
+            meta_dict["event_annotations"] = matched
+            meta_dict["label_mapping_resolved"] = dict(mapping.label_mapping)
 
         return EEGDataset(
             identity=DatasetIdentity(dataset_id=ds_id, dataset_version=ver, logical_name=Path(payload.source_path).name),
@@ -166,7 +187,7 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
             label_spec=label_spec,
             preprocessing_state=PreprocessingState(original_sfreq=sfreq, current_sfreq=sfreq),
             provenance=payload.provenance,
-            metadata={"annotations": payload.annotations, "raw_metadata": payload.raw_metadata},
+            metadata=meta_dict,
         )
 
 
@@ -347,10 +368,25 @@ class ArrayEEGAdapter(BaseDatasetAdapter):
         arr = payload.data
         if arr is None and mapping.array_key:
             arr = payload.named_arrays.get(mapping.array_key)
-        if arr is None and len(payload.named_arrays) == 1:
-            arr = next(iter(payload.named_arrays.values()))
+        if arr is None and not mapping.array_key:
+            candidates_3d = [
+                k for k, v in payload.named_arrays.items()
+                if isinstance(v, np.ndarray) and v.ndim == 3 and np.issubdtype(v.dtype, np.number)
+            ]
+            if len(candidates_3d) == 1:
+                arr = payload.named_arrays[candidates_3d[0]]
+            elif len(candidates_3d) > 1:
+                raise MappingValidationError(
+                    f"Ambiguous array container: multiple 3-D signal candidates {sorted(candidates_3d)} "
+                    f"(available keys={sorted(payload.named_arrays.keys())}); set dataset.array_key"
+                )
+            elif len(payload.named_arrays) == 1:
+                arr = next(iter(payload.named_arrays.values()))
         if arr is None:
-            raise MappingValidationError("ArrayEEGAdapter requires payload.data or mapping.array_key")
+            raise MappingValidationError(
+                f"ArrayEEGAdapter requires payload.data or mapping.array_key "
+                f"(available keys={sorted(payload.named_arrays.keys())})"
+            )
 
         rep = config.dataset.representation if config and config.dataset.representation else None
         if rep is None:

@@ -24,6 +24,15 @@ class DatasetConfig(_StrictModel):
     dataset_id: str = "unspecified"
     representation: Optional[RepresentationType] = None
     adapter_id: Optional[str] = None
+    array_key: Optional[str] = None
+    label_key: Optional[str] = None
+    subject_key: Optional[str] = None
+    session_key: Optional[str] = None
+    trial_key: Optional[str] = None
+    stimulus_key: Optional[str] = None
+    group_key: Optional[str] = None
+    sidecar_path: Optional[str] = None
+    require_labels: bool = False
 
 
 class MetadataConfig(_StrictModel):
@@ -134,6 +143,7 @@ class OutputConfig(_StrictModel):
     save_predictions: bool = True
     generate_figures: bool = True
     submission_format: Optional[str] = None
+    refit_on_all_data: bool = False
 
 
 class EmolabConfig(_StrictModel):

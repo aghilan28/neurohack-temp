@@ -102,6 +102,7 @@ class ReportGenerator:
         overwrite: bool = False,
         model_artifact_path: Optional[str] = None,
         model_artifact_sha256: Optional[str] = None,
+        artifact_policy: Optional[str] = None,
     ) -> ReportArtifact:
         out_dir = Path(run_dir)
         manifest_p = out_dir / "manifest.json"
@@ -147,6 +148,8 @@ class ReportGenerator:
             manifest_payload["model_artifact_path"] = model_artifact_path
         if model_artifact_sha256:
             manifest_payload["model_artifact_sha256"] = model_artifact_sha256
+        if artifact_policy:
+            manifest_payload["artifact_policy"] = artifact_policy
         manifest_p.write_text(canonical_json(manifest_payload), encoding="utf-8")
         files_sha["manifest.json"] = full_sha256_file(manifest_p)
         return ReportArtifact(run_dir=str(out_dir), files=files_sha)

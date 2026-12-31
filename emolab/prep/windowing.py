@@ -225,3 +225,128 @@ class WindowingEngine:
             step_samples=step_samp,
             padded_windows=padded_count,
         )
+
+    def segment_by_annotations(
+        self,
+        dataset: EEGDataset,
+        cfg: WindowingConfig,
+        annotations: list[dict[str, object]] | tuple[dict[str, object], ...],
+        label_mapping: dict[str, int],
+        *,
+        stop_at_next_event: bool = True,
+        parent_subject_id: Field[str] | None = None,
+        parent_session_id: Field[str] | None = None,
+        parent_trial_id: Field[str] | None = None,
+        parent_stimulus_id: Field[str] | None = None,
+        parent_group_id: Field[str] | None = None,
+    ) -> WindowingResult:
+        """Segment ``continuous_eeg`` into event-anchored windows preserving event labels & identities."""
+        if dataset.representation_type != RepresentationType.CONTINUOUS_EEG:
+            raise WindowingError(f"Event-anchored windowing requires continuous_eeg, got {dataset.representation_type.value}")
+        if dataset.sampling_frequency.state not in {FieldState.KNOWN, FieldState.DECLARED} or dataset.sampling_frequency.value is None:
+            raise WindowingError("Windowing requires known/declared sampling_frequency")
+
+        sfreq = float(dataset.sampling_frequency.value)
+        win_samp = int(round(cfg.window_sec * sfreq))
+        if win_samp <= 0:
+            raise WindowingError(f"window_sec={cfg.window_sec} * sfreq={sfreq} produced <= 0 samples")
+        if cfg.step_sec is not None:
+            step_samp = int(round(cfg.step_sec * sfreq))
+        elif cfg.overlap is not None:
+            step_samp = int(round(win_samp * (1.0 - cfg.overlap)))
+        else:
+            step_samp = win_samp
+        if step_samp <= 0:
+            raise WindowingError(f"Computed step_samples={step_samp} must be > 0")
+
+        arr = dataset.data
+        _, n_total = arr.shape
+        parent_rec_id = dataset.identity.dataset_id
+        subj_f = parent_subject_id or (dataset.samples[0].subject_id if dataset.samples else Field.missing("no subject_id"))
+        sess_f = parent_session_id or (dataset.samples[0].session_id if dataset.samples else Field.missing("no session_id"))
+        trial_f = parent_trial_id or (dataset.samples[0].trial_id if dataset.samples else Field.missing("no trial_id"))
+        stim_f = parent_stimulus_id or (dataset.samples[0].stimulus_id if dataset.samples else Field.not_applicable("stimulus_id not supplied"))
+        grp_f = parent_group_id or (dataset.samples[0].group_id if dataset.samples else Field.not_applicable("group_id not supplied"))
+
+        sorted_anns = sorted(annotations, key=lambda a: float(a["onset_sec"]))
+        windows_data: list[np.ndarray] = []
+        win_refs: list[WindowRef] = []
+        sample_refs: list[SampleRef] = []
+        win_labels: list[int] = []
+
+        for ev_idx, ann in enumerate(sorted_anns):
+            desc = str(ann["description"]).strip()
+            if desc not in label_mapping:
+                raise WindowingError(f"Unknown or unmapped annotation description: {desc!r}")
+            lbl_id = int(label_mapping[desc])
+            onset_samp = int(round(float(ann["onset_sec"]) * sfreq))
+            dur_samp = int(round(float(ann.get("duration_sec", 0.0)) * sfreq))
+            end_bound = onset_samp + dur_samp if dur_samp > 0 else n_total
+            if stop_at_next_event and ev_idx + 1 < len(sorted_anns):
+                next_onset = int(round(float(sorted_anns[ev_idx + 1]["onset_sec"]) * sfreq))
+                end_bound = min(end_bound, next_onset)
+            end_bound = min(end_bound, n_total)
+
+            start = onset_samp
+            while start + win_samp <= end_bound:
+                end = start + win_samp
+                windows_data.append(arr[:, start:end])
+                wid = short_id("evw", {"rec": parent_rec_id, "ev": ev_idx, "s": start, "e": end})
+                win_refs.append(WindowRef(
+                    window_id=wid,
+                    parent_recording_id=parent_rec_id,
+                    start_sample=start,
+                    end_sample=end,
+                ))
+                sample_refs.append(SampleRef(
+                    sample_id=wid,
+                    subject_id=subj_f,
+                    session_id=sess_f,
+                    trial_id=trial_f,
+                    stimulus_id=stim_f,
+                    window_id=Field.known(wid, source="event_windowing"),
+                    group_id=grp_f,
+                ))
+                win_labels.append(lbl_id)
+                start += step_samp
+
+        if not windows_data:
+            raise WindowingError("Event-anchored windowing produced 0 valid windows")
+
+        new_ds = EEGDataset(
+            identity=DatasetIdentity(
+                dataset_id=f"{dataset.identity.dataset_id}_ev_windowed",
+                dataset_version=dataset.identity.dataset_version,
+                logical_name=dataset.identity.logical_name,
+            ),
+            representation_type=RepresentationType.EPOCHED_EEG,
+            data=np.stack(windows_data, axis=0),
+            axes=("trials", "channels", "time"),
+            sampling_frequency=dataset.sampling_frequency,
+            units=dataset.units,
+            channels=dataset.channels,
+            samples=tuple(sample_refs),
+            windows=tuple(win_refs),
+            labels=np.asarray(win_labels, dtype=np.int64),
+            label_spec=dataset.label_spec,
+            preprocessing_state=dataset.preprocessing_state,
+            provenance=dataset.provenance,
+            metadata={
+                **dataset.metadata,
+                "windowing": {
+                    "mode": "event_anchored",
+                    "window_sec": cfg.window_sec,
+                    "window_samples": win_samp,
+                    "step_samples": step_samp,
+                    "stop_at_next_event": stop_at_next_event,
+                    "n_events": len(sorted_anns),
+                },
+            },
+        )
+        return WindowingResult(
+            dataset=new_ds,
+            n_windows=len(windows_data),
+            window_samples=win_samp,
+            step_samples=step_samp,
+            padded_windows=0,
+        )

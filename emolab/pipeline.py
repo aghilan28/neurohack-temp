@@ -32,7 +32,7 @@ from emolab.models import (
     load_model_artifact,
     save_model_artifact,
 )
-from emolab.prep import PreprocessingEngine, PreprocessingProfile, WindowingConfig
+from emolab.prep import PreprocessingEngine, PreprocessingProfile, WindowingConfig, WindowingEngine
 from emolab.report import PredictionExporter, ReportArtifact, ReportGenerator
 from emolab.splits import AdaptiveSplitSelector, FitLedger, FoldContext
 from emolab.tracking import config_fingerprint, short_id
@@ -95,6 +95,14 @@ class NeuroVisionPipeline:
                 window_sec=config.features.window_sec,
                 overlap=config.features.overlap,
             )
+            if cur_ds.metadata.get("event_annotations") and cur_ds.metadata.get("label_mapping_resolved"):
+                cur_ds = WindowingEngine().segment_by_annotations(
+                    cur_ds,
+                    win_cfg,
+                    cur_ds.metadata["event_annotations"],
+                    cur_ds.metadata["label_mapping_resolved"],
+                ).dataset
+                win_cfg = None
         prep_res = self.prep_eng.run(
             cur_ds,
             config,
@@ -185,6 +193,7 @@ class NeuroVisionPipeline:
                     device=config.model.device,
                     seed=config.evaluation.seed,
                     max_train_seconds=config.model.max_train_seconds,
+                    checkpoint_dir=str(run_dir / "models" / "checkpoints") if req_rep == "tensor" else None,
                 ),
                 representation=req_rep,
                 groups=all_groups,
@@ -292,11 +301,38 @@ class NeuroVisionPipeline:
             if prepared_ds.units.state in {FieldState.KNOWN, FieldState.DECLARED} and prepared_ds.units.value is not None
             else None
         )
+        artifact_policy = "last_outer_fold"
+        artifact_model = last_res.fitted_model
+        artifact_imputer = last_res.fitted_imputer
+        artifact_scaler = last_res.fitted_scaler
+        artifact_fold_id = last_res.fold_id
+
+        if config.output.refit_on_all_data:
+            from sklearn.impute import SimpleImputer
+            from sklearn.preprocessing import StandardScaler
+            artifact_policy = "refit_all_data"
+            artifact_fold_id = -1
+            artifact_model = self.model_reg.create(model_id, **config.model.params)
+            if req_rep == "tabular":
+                artifact_imputer = SimpleImputer(strategy="median")
+                X_refit = artifact_imputer.fit_transform(X_model)
+                artifact_scaler = StandardScaler()
+                X_refit = artifact_scaler.fit_transform(X_refit)
+                artifact_model.fit(X_refit, y_model)
+            elif req_rep == "covariance":
+                artifact_imputer = None
+                artifact_scaler = None
+                artifact_model.fit(X_model, y_model)
+            else:
+                artifact_imputer = None
+                artifact_scaler = None
+                artifact_model.fit(X_model, y_model, device=config.model.device, seed=config.evaluation.seed)
+
         artifact_sha = save_model_artifact(
             model_path,
-            model=last_res.fitted_model,
-            imputer=last_res.fitted_imputer,
-            scaler=last_res.fitted_scaler,
+            model=artifact_model,
+            imputer=artifact_imputer,
+            scaler=artifact_scaler,
             write_sidecar=True,
             metadata=ModelArtifactMetadata(
                 model_id=model_id,
@@ -310,12 +346,20 @@ class NeuroVisionPipeline:
                 units=units_val,
                 preprocessing_config=config.preprocessing.model_dump(mode="json"),
                 feature_config=config.features.model_dump(mode="json"),
+                signal_config={
+                    "sfreq_hz": sfreq_val if sfreq_val is not None else config.signal.sfreq_hz,
+                    "units": units_val if units_val is not None else config.signal.units,
+                    "powerline_hz": config.signal.powerline_hz,
+                    "channels": list(ch_names) if ch_names else list(config.signal.channels),
+                    "channel_types": list(ch_types),
+                },
                 label_spec=split_ds.label_spec.model_dump(mode="json") if split_ds.label_spec else None,
                 class_names=class_names,
                 class_ids=split_ds.label_spec.class_ids if split_ds.label_spec else tuple(sorted(np.unique(y_model).tolist())),
                 model_params=config.model.params,
+                artifact_policy=artifact_policy,
                 protocol_id=plan.manifest.protocol_id,
-                fold_id=last_res.fold_id,
+                fold_id=artifact_fold_id,
                 dataset_fingerprint=plan.manifest.dataset_fingerprint,
                 config_fingerprint=cfg_fp,
             ),
@@ -337,6 +381,7 @@ class NeuroVisionPipeline:
             explanation=explanation,
             model_artifact_path=str(model_path.relative_to(run_dir).as_posix()),
             model_artifact_sha256=artifact_sha,
+            artifact_policy=artifact_policy,
         )
 
         return RunResult(
@@ -410,12 +455,26 @@ class NeuroVisionPipeline:
                 raise ModelCompatibilityError(
                     f"Channel names/order mismatch: model expects {exp_chs}, got {actual_chs}"
                 )
+            exp_ch_types = tuple(meta.get("channel_types") or ())
+            actual_ch_types = tuple(c.channel_type for c in cur_ds.channels)
+            if exp_ch_types and actual_ch_types and len(exp_ch_types) == len(actual_ch_types):
+                if actual_ch_types != exp_ch_types:
+                    raise ModelCompatibilityError(
+                        f"Channel types mismatch: model expects {exp_ch_types}, got {actual_ch_types}"
+                    )
 
-            # Replay training-time preprocessing & windowing
+            # Replay training-time signal, preprocessing & windowing config
+            sig_cfg_dict = dict(meta.get("signal_config") or {})
             prep_cfg_dict = dict(meta.get("preprocessing_config") or {})
             feat_cfg_dict = dict(meta.get("feature_config") or {})
+            replay_sig = {
+                "sfreq_hz": sig_cfg_dict.get("sfreq_hz", exp_sfreq),
+                "units": sig_cfg_dict.get("units", exp_units),
+                "powerline_hz": sig_cfg_dict.get("powerline_hz", 50.0) if "powerline_hz" in sig_cfg_dict else 50.0,
+                "channels": sig_cfg_dict.get("channels", list(exp_chs)),
+            }
             replay_cfg = EmolabConfig.model_validate({
-                "signal": {"sfreq_hz": exp_sfreq, "units": exp_units},
+                "signal": replay_sig,
                 "preprocessing": prep_cfg_dict,
                 "features": feat_cfg_dict,
             })
