@@ -49,8 +49,21 @@ def generate_inner_folds(
     if keys and n_unique_g >= 2:
         k = min(n_inner_splits, n_unique_g)
         raw_inner = list(GroupKFold(n_splits=k).split(X_dummy, y_tr, g_tr))
+    elif any(pt is not None for pt in grp.parent_trial_keys):
+        parent_g = np.asarray(
+            [grp.parent_trial_keys[i] if grp.parent_trial_keys[i] is not None else f"row_{i}" for i in outer_tr]
+        )
+        n_unique_pg = len(set(parent_g))
+        if n_unique_pg < 2:
+            raise SplitEligibilityError("Inner split requires >= 2 distinct parent trials")
+        k = min(n_inner_splits, n_unique_pg)
+        raw_inner = list(GroupKFold(n_splits=k).split(X_dummy, y_tr, parent_g))
     else:
-        k = min(n_inner_splits, outer_tr.size)
+        _, cls_counts = np.unique(y_tr, return_counts=True)
+        min_cls = int(cls_counts.min())
+        if min_cls < 2:
+            raise SplitEligibilityError(f"Inner StratifiedKFold requires >= 2 samples per class, found {min_cls}")
+        k = min(n_inner_splits, min_cls)
         raw_inner = list(StratifiedKFold(n_splits=k, shuffle=True, random_state=seed).split(X_dummy, y_tr))
 
     inner_bounds: list[SplitBoundary] = []

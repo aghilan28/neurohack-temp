@@ -103,12 +103,26 @@ class ReportGenerator:
         model_artifact_path: Optional[str] = None,
         model_artifact_sha256: Optional[str] = None,
         artifact_policy: Optional[str] = None,
+        extra_manifest: Optional[dict[str, Any]] = None,
     ) -> ReportArtifact:
         out_dir = Path(run_dir)
         manifest_p = out_dir / "manifest.json"
-        if manifest_p.exists() and not overwrite:
-            raise FileExistsError(f"Run directory already contains manifest.json (refusing silent overwrite): {out_dir}")
+        existing_manifest: dict[str, Any] = {}
+        if manifest_p.exists():
+            if not overwrite:
+                raise FileExistsError(f"Run directory already contains manifest.json (refusing silent overwrite): {out_dir}")
+            try:
+                parsed = json.loads(manifest_p.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise ValueError(f"Corrupt manifest.json in {out_dir}: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError(f"Invalid manifest.json structure in {out_dir}")
+            existing_manifest = parsed
         out_dir.mkdir(parents=True, exist_ok=True)
+
+        eff_model_path = model_artifact_path or existing_manifest.get("model_artifact_path")
+        eff_model_sha = model_artifact_sha256 or existing_manifest.get("model_artifact_sha256")
+        eff_artifact_policy = artifact_policy or existing_manifest.get("artifact_policy")
 
         files_sha: dict[str, str] = {}
 
@@ -116,12 +130,10 @@ class ReportGenerator:
         json_p = out_dir / "evaluation_report.json"
         payload = self.generate_json_payload(summary, explanation=explanation)
         json_p.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
-        files_sha["evaluation_report.json"] = full_sha256_file(json_p)
 
         # 2. Markdown report
         md_p = out_dir / "evaluation_report.md"
         md_p.write_text(self.generate_markdown(summary, explanation=explanation), encoding="utf-8")
-        files_sha["evaluation_report.md"] = full_sha256_file(md_p)
 
         # 3. Fold metrics CSV
         folds_p = out_dir / "folds.csv"
@@ -130,10 +142,15 @@ class ReportGenerator:
             w.writerow(["fold_id", "n_samples", "accuracy", "balanced_accuracy", "macro_f1", "auroc"])
             for idx, fm in enumerate(summary.fold_metrics):
                 w.writerow([idx, fm.n_samples, fm.accuracy, fm.balanced_accuracy, fm.macro_f1, fm.auroc])
-        files_sha["folds.csv"] = full_sha256_file(folds_p)
 
-        if model_artifact_path and model_artifact_sha256:
-            files_sha[model_artifact_path] = model_artifact_sha256
+        # Hash all run files inside out_dir (excluding manifest.json)
+        for p in sorted(out_dir.rglob("*")):
+            if p.is_file() and p != manifest_p:
+                rel = p.relative_to(out_dir).as_posix()
+                files_sha[rel] = full_sha256_file(p)
+
+        if eff_model_path and eff_model_sha and eff_model_path not in files_sha:
+            files_sha[eff_model_path] = eff_model_sha
 
         # 4. Manifest
         manifest_payload: dict[str, Any] = {
@@ -144,12 +161,17 @@ class ReportGenerator:
             "exploratory_only": summary.permitted_claim.exploratory_only,
             "files": files_sha,
         }
-        if model_artifact_path:
-            manifest_payload["model_artifact_path"] = model_artifact_path
-        if model_artifact_sha256:
-            manifest_payload["model_artifact_sha256"] = model_artifact_sha256
-        if artifact_policy:
-            manifest_payload["artifact_policy"] = artifact_policy
+        if eff_model_path:
+            manifest_payload["model_artifact_path"] = eff_model_path
+        if eff_model_sha:
+            manifest_payload["model_artifact_sha256"] = eff_model_sha
+        if eff_artifact_policy:
+            manifest_payload["artifact_policy"] = eff_artifact_policy
+        for k in ("dl_checkpoint",):
+            if k in existing_manifest and k not in (extra_manifest or {}):
+                manifest_payload[k] = existing_manifest[k]
+        if extra_manifest:
+            manifest_payload.update(extra_manifest)
         manifest_p.write_text(canonical_json(manifest_payload), encoding="utf-8")
         files_sha["manifest.json"] = full_sha256_file(manifest_p)
         return ReportArtifact(run_dir=str(out_dir), files=files_sha)

@@ -264,8 +264,6 @@ class WindowingEngine:
         parent_rec_id = dataset.identity.dataset_id
         subj_f = parent_subject_id or (dataset.samples[0].subject_id if dataset.samples else Field.missing("no subject_id"))
         sess_f = parent_session_id or (dataset.samples[0].session_id if dataset.samples else Field.missing("no session_id"))
-        trial_f = parent_trial_id or (dataset.samples[0].trial_id if dataset.samples else Field.missing("no trial_id"))
-        stim_f = parent_stimulus_id or (dataset.samples[0].stimulus_id if dataset.samples else Field.not_applicable("stimulus_id not supplied"))
         grp_f = parent_group_id or (dataset.samples[0].group_id if dataset.samples else Field.not_applicable("group_id not supplied"))
 
         sorted_anns = sorted(annotations, key=lambda a: float(a["onset_sec"]))
@@ -287,6 +285,17 @@ class WindowingEngine:
                 end_bound = min(end_bound, next_onset)
             end_bound = min(end_bound, n_total)
 
+            ev_trial_f = (
+                Field.known(str(ann["trial_id"]), source="event_annotation")
+                if "trial_id" in ann and ann["trial_id"] is not None
+                else Field.known(f"{parent_rec_id}_ev{ev_idx}", source="event_windowing")
+            )
+            ev_stim_f = (
+                Field.known(str(ann["stimulus_id"]), source="event_annotation")
+                if "stimulus_id" in ann and ann["stimulus_id"] is not None
+                else Field.known(f"{parent_rec_id}_ev{ev_idx}", source="event_windowing")
+            )
+
             start = onset_samp
             while start + win_samp <= end_bound:
                 end = start + win_samp
@@ -302,8 +311,8 @@ class WindowingEngine:
                     sample_id=wid,
                     subject_id=subj_f,
                     session_id=sess_f,
-                    trial_id=trial_f,
-                    stimulus_id=stim_f,
+                    trial_id=ev_trial_f,
+                    stimulus_id=ev_stim_f,
                     window_id=Field.known(wid, source="event_windowing"),
                     group_id=grp_f,
                 ))

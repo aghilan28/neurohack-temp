@@ -14,16 +14,24 @@ from emolab.contracts import (
     DatasetIdentity,
     EEGDataset,
     Field,
-    LabelSpec,
+    FieldState,
     PreprocessingState,
     RepresentationType,
     SampleRef,
-    TaskType,
 )
 
 from ..exceptions import MappingValidationError
 from ..payload import RawPayload
-from .base import AdapterRegistry, BaseDatasetAdapter, MappingProposal, SemanticMapping
+from .base import (
+    AdapterRegistry,
+    BaseDatasetAdapter,
+    MappingProposal,
+    SemanticMapping,
+    load_sidecar_json,
+    normalize_label_token,
+    resolve_labels,
+    validate_unit_compatibility,
+)
 
 
 class ContainerEEGAdapter(BaseDatasetAdapter):
@@ -54,6 +62,8 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
 
         ch_names = payload.channel_labels.value or ()
         ch_units = payload.channel_units.value or ()
+        if payload.channel_units.state in {FieldState.KNOWN, FieldState.DECLARED}:
+            validate_unit_compatibility(mapping.units, ch_units)
         channels = tuple(
             ChannelMeta(
                 index=i,
@@ -76,58 +86,34 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
         label_spec = None
         samples: list[SampleRef] = []
         matched: list[dict[str, object]] = []
-        sidecar: dict[str, object] = {}
-        if mapping.sidecar_path:
-            sp = Path(mapping.sidecar_path)
-            if not sp.exists():
-                raise MappingValidationError(f"Sidecar file not found: {sp}")
-            import json as _json
-            sidecar = _json.loads(sp.read_text(encoding="utf-8"))
-        elif payload.source_path:
-            auto_sc = Path(payload.source_path).with_suffix(".json")
-            if auto_sc.exists():
-                import json as _json
-                sidecar = _json.loads(auto_sc.read_text(encoding="utf-8"))
+        sidecar = load_sidecar_json(payload, mapping)
 
         if "label" in sidecar or "labels" in sidecar:
             raw_lbl = sidecar.get("labels", sidecar.get("label"))
-            if isinstance(raw_lbl, list):
-                raw_vals = raw_lbl
-            else:
-                raw_vals = [raw_lbl]
-            if mapping.label_mapping:
-                unknown = sorted({str(v) for v in raw_vals if str(v) not in mapping.label_mapping})
-                if unknown:
-                    raise MappingValidationError(f"Unmapped sidecar label values: {unknown}")
-                labels_arr = np.array([mapping.label_mapping[str(v)] for v in raw_vals], dtype=np.int64)
-                c_names = mapping.class_names or tuple(sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k]))
-                label_spec = LabelSpec(
-                    target_name=mapping.label_field or "emotion",
-                    task_type=TaskType.BINARY_CLASSIFICATION if len(c_names) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
-                    original_values=tuple(sorted({str(v) for v in raw_vals})),
-                    canonical_mapping=mapping.label_mapping,
-                    class_names=c_names,
-                    class_ids=tuple(range(len(c_names))),
-                    label_source="sidecar",
-                )
-            else:
-                labels_arr = np.asarray(raw_vals)
+            raw_vals = raw_lbl if isinstance(raw_lbl, list) else [raw_lbl]
+            labels_arr, label_spec = resolve_labels(
+                raw_vals,
+                mapping,
+                label_source="sidecar",
+                target_name=mapping.label_field or "emotion",
+            )
         elif payload.annotations and mapping.label_mapping:
+            norm_map_keys = {normalize_label_token(k) for k in mapping.label_mapping}
             norm_anns = []
             for ann in payload.annotations:
                 if isinstance(ann, dict):
                     norm_anns.append({
                         "onset_sec": float(ann.get("onset_sec", ann.get("onset", 0.0))),
                         "duration_sec": float(ann.get("duration_sec", ann.get("duration", 0.0))),
-                        "description": str(ann.get("description", "")).strip(),
+                        "description": normalize_label_token(ann.get("description", "")),
                     })
                 elif isinstance(ann, (tuple, list)) and len(ann) >= 3:
                     norm_anns.append({
                         "onset_sec": float(ann[0]),
                         "duration_sec": float(ann[1]),
-                        "description": str(ann[2]).strip(),
+                        "description": normalize_label_token(ann[2]),
                     })
-            matched = [a for a in norm_anns if a["description"] in mapping.label_mapping]
+            matched = [a for a in norm_anns if a["description"] in norm_map_keys]
             if matched:
                 n_samp = payload.data.shape[1]
                 sf = float(sfreq.value) if sfreq.value else None
@@ -136,18 +122,14 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
                     if onset < 0 or (sf is not None and onset * sf > n_samp):
                         raise MappingValidationError(f"Event onset {onset}s out of signal bounds [0, {n_samp / sf if sf else '?'}s]")
                 raw_vals = [a["description"] for a in matched]
-                c_names = mapping.class_names or tuple(sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k]))
-                label_spec = LabelSpec(
-                    target_name=mapping.label_field or "event_label",
-                    task_type=TaskType.BINARY_CLASSIFICATION if len(c_names) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
-                    original_values=tuple(sorted(set(raw_vals))),
-                    canonical_mapping=mapping.label_mapping,
-                    class_names=c_names,
-                    class_ids=tuple(range(len(c_names))),
+                _, label_spec = resolve_labels(
+                    raw_vals,
+                    mapping,
                     label_source="container_annotations",
+                    target_name=mapping.label_field or "event_label",
                 )
                 if len(matched) == 1:
-                    labels_arr = np.array([mapping.label_mapping[raw_vals[0]]], dtype=np.int64)
+                    labels_arr = np.array([resolve_labels(raw_vals, mapping, label_source="container_annotations", target_name=mapping.label_field or "event_label")[0][0]], dtype=np.int64)
 
         if "subject_id" in sidecar:
             subj_val = str(sidecar["subject_id"])
@@ -278,26 +260,20 @@ class TabularFeatureAdapter(BaseDatasetAdapter):
         label_spec = None
         if mapping.label_field:
             if mapping.label_field not in df.columns:
-                raise MappingValidationError(f"label_field {mapping.label_field!r} not found in CSV")
-            raw_vals = df[mapping.label_field].tolist()
-            if mapping.label_mapping:
-                unknown = sorted({str(v) for v in raw_vals if str(v) not in mapping.label_mapping})
-                if unknown:
-                    raise MappingValidationError(f"Unmapped label values in {mapping.label_field!r}: {unknown}")
-                labels_arr = np.array([mapping.label_mapping[str(v)] for v in raw_vals], dtype=np.int64)
-                c_names = mapping.class_names or tuple(sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k]))
-                c_ids = tuple(range(len(c_names)))
-                label_spec = LabelSpec(
-                    target_name=mapping.label_field,
-                    task_type=TaskType.BINARY_CLASSIFICATION if len(c_names) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
-                    original_values=tuple(sorted({str(v) for v in raw_vals})),
-                    canonical_mapping=mapping.label_mapping,
-                    class_names=c_names,
-                    class_ids=c_ids,
-                    label_source=mapping.label_field,
-                )
+                if mapping.require_labels:
+                    raise MappingValidationError(f"label_field {mapping.label_field!r} not found in CSV")
             else:
-                labels_arr = df[mapping.label_field].to_numpy()
+                raw_vals = df[mapping.label_field].tolist()
+                labels_arr, label_spec = resolve_labels(
+                    raw_vals,
+                    mapping,
+                    label_source=mapping.label_field,
+                    target_name=mapping.label_field,
+                )
+        if mapping.require_labels and labels_arr is None:
+            raise MappingValidationError(
+                f"Supervised ingestion of {Path(payload.source_path).name} requires labels via label_field"
+            )
 
         samples = []
         for idx in range(len(df)):
@@ -338,6 +314,7 @@ class TabularFeatureAdapter(BaseDatasetAdapter):
             samples=tuple(samples),
             labels=labels_arr,
             label_spec=label_spec,
+            allow_nonfinite=True,
             provenance=payload.provenance,
         )
 
@@ -395,19 +372,11 @@ class ArrayEEGAdapter(BaseDatasetAdapter):
             else:
                 raise MappingValidationError("2D array requires explicit dataset.representation in config")
 
+        if payload.channel_units.state in {FieldState.KNOWN, FieldState.DECLARED}:
+            validate_unit_compatibility(mapping.units, payload.channel_units.value)
+
         # Load optional JSON sidecar
-        sidecar: dict[str, object] = {}
-        if mapping.sidecar_path:
-            sp = Path(mapping.sidecar_path)
-            if not sp.exists():
-                raise MappingValidationError(f"Sidecar file not found: {sp}")
-            import json as _json
-            sidecar = _json.loads(sp.read_text(encoding="utf-8"))
-        elif payload.source_path:
-            auto_sc = Path(payload.source_path).with_suffix(".json")
-            if auto_sc.exists():
-                import json as _json
-                sidecar = _json.loads(auto_sc.read_text(encoding="utf-8"))
+        sidecar = load_sidecar_json(payload, mapping)
 
         sfreq_val = mapping.sampling_frequency_hz or sidecar.get("sampling_frequency_hz")
         if sfreq_val is None and rep != RepresentationType.PRE_EXTRACTED_FEATURES:
@@ -445,33 +414,12 @@ class ArrayEEGAdapter(BaseDatasetAdapter):
                 raise MappingValidationError(
                     f"Label count ({len(raw_lbls)}) does not match observation count ({n_obs})"
                 )
-            if mapping.label_mapping:
-                unknown = sorted({str(v) for v in raw_lbls if str(v) not in mapping.label_mapping})
-                if unknown:
-                    raise MappingValidationError(f"Unmapped label values: {unknown}")
-                labels_arr = np.array([mapping.label_mapping[str(v)] for v in raw_lbls], dtype=np.int64)
-                c_names = mapping.class_names or tuple(sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k]))
-                label_spec = LabelSpec(
-                    target_name=mapping.label_field or mapping.label_key or "emotion",
-                    task_type=TaskType.BINARY_CLASSIFICATION if len(c_names) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
-                    original_values=tuple(sorted({str(v) for v in raw_lbls})),
-                    canonical_mapping=mapping.label_mapping,
-                    class_names=c_names,
-                    class_ids=tuple(range(len(c_names))),
-                    label_source=mapping.label_key or "sidecar",
-                )
-            else:
-                labels_arr = np.asarray(raw_lbls)
-                uniq = sorted({int(v) for v in labels_arr.tolist()}) if np.issubdtype(labels_arr.dtype, np.integer) else []
-                if uniq:
-                    c_names = mapping.class_names or tuple(f"class_{c}" for c in uniq)
-                    label_spec = LabelSpec(
-                        target_name=mapping.label_field or mapping.label_key or "emotion",
-                        task_type=TaskType.BINARY_CLASSIFICATION if len(uniq) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
-                        class_names=c_names,
-                        class_ids=tuple(uniq),
-                        label_source=mapping.label_key or "sidecar",
-                    )
+            labels_arr, label_spec = resolve_labels(
+                raw_lbls,
+                mapping,
+                label_source=mapping.label_key or "sidecar",
+                target_name=mapping.label_field or mapping.label_key or "emotion",
+            )
 
         if mapping.require_labels and labels_arr is None:
             raise MappingValidationError(
@@ -495,7 +443,7 @@ class ArrayEEGAdapter(BaseDatasetAdapter):
             for idx in range(n_obs):
                 subj_f = Field.known(str(subj_seq[idx]), source="array") if subj_seq is not None and subj_seq[idx] is not None else Field.missing("no subject_id")
                 sess_f = Field.known(str(sess_seq[idx]), source="array") if sess_seq is not None and sess_seq[idx] is not None else Field.missing("no session_id")
-                trial_f = Field.known(str(trial_seq[idx]), source="array") if trial_seq is not None and trial_seq[idx] is not None else Field.known(f"t_{idx}", source="array")
+                trial_f = Field.known(str(trial_seq[idx]), source="array") if trial_seq is not None and trial_seq[idx] is not None else Field.missing("no trial_id")
                 stim_f = Field.known(str(stim_seq[idx]), source="array") if stim_seq is not None and stim_seq[idx] is not None else Field.not_applicable("stimulus_id not supplied")
                 grp_f = Field.known(str(grp_seq[idx]), source="array") if grp_seq is not None and grp_seq[idx] is not None else Field.not_applicable("group_id not supplied")
                 s_list.append(SampleRef(

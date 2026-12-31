@@ -14,7 +14,6 @@ from emolab.contracts import EEGDataset, RepresentationType
 from .base import BaseFeatureExtractor, ExtractedFeatures, ExtractorMetadata
 from .exceptions import FeatureExtractionError
 
-_EPS = 1e-12
 _DEFAULT_BANDS: dict[str, tuple[float, float]] = {
     "delta": (0.5, 4.0),
     "theta": (4.0, 8.0),
@@ -119,54 +118,55 @@ class FrequencyDomainExtractor(BaseFeatureExtractor):
                     row.extend([float("nan")] * (len(bands) * 2 + int(include_peak_freq) + int(include_spec_ent) + int(include_de)))
                     continue
 
-                freqs, psd = welch(
-                    x,
-                    fs=sfreq,
-                    window=psd_cfg.window,
-                    nperseg=nperseg,
-                    noverlap=noverlap,
-                    nfft=psd_cfg.nfft,
-                    detrend=psd_cfg.detrend,
-                    scaling=psd_cfg.scaling,
-                )
-                tot_mask = (freqs >= total_lo) & (freqs <= total_hi)
-                tot_power = _integrate_trapz(psd[tot_mask], freqs[tot_mask]) if tot_mask.sum() >= 2 else float(psd[tot_mask].sum())
+                with np.errstate(all="ignore"):
+                    freqs, psd = welch(
+                        x,
+                        fs=sfreq,
+                        window=psd_cfg.window,
+                        nperseg=nperseg,
+                        noverlap=noverlap,
+                        nfft=psd_cfg.nfft,
+                        detrend=psd_cfg.detrend,
+                        scaling=psd_cfg.scaling,
+                    )
+                    tot_mask = (freqs >= total_lo) & (freqs <= total_hi)
+                    tot_power = _integrate_trapz(psd[tot_mask], freqs[tot_mask]) if tot_mask.sum() >= 2 else float(psd[tot_mask].sum())
 
-                for bname, (lo, hi) in bands.items():
-                    bmask = (freqs >= lo) & (freqs <= hi)
-                    if bmask.sum() == 0:
-                        row.extend([float("nan"), float("nan")])
-                        continue
-                    bp = _integrate_trapz(psd[bmask], freqs[bmask]) if bmask.sum() >= 2 else float(psd[bmask].sum())
-                    rp = (bp / tot_power) if tot_power > _EPS else float("nan")
-                    row.extend([bp, rp])
+                    for bname, (lo, hi) in bands.items():
+                        bmask = (freqs >= lo) & (freqs <= hi)
+                        if bmask.sum() == 0:
+                            row.extend([float("nan"), float("nan")])
+                            continue
+                        bp = _integrate_trapz(psd[bmask], freqs[bmask]) if bmask.sum() >= 2 else float(psd[bmask].sum())
+                        rp = (bp / tot_power) if tot_power > 0.0 else float("nan")
+                        row.extend([bp, rp])
 
-                if include_peak_freq:
-                    if tot_mask.any() and np.max(psd[tot_mask]) > _EPS:
-                        sub_f = freqs[tot_mask]
+                    if include_peak_freq:
+                        if tot_mask.any() and np.max(psd[tot_mask]) > 0.0:
+                            sub_f = freqs[tot_mask]
+                            sub_p = psd[tot_mask]
+                            row.append(float(sub_f[int(np.argmax(sub_p))]))
+                        else:
+                            row.append(float("nan"))
+
+                    if include_spec_ent:
                         sub_p = psd[tot_mask]
-                        row.append(float(sub_f[int(np.argmax(sub_p))]))
-                    else:
-                        row.append(float("nan"))
+                        p_sum = float(np.sum(sub_p))
+                        if p_sum <= 0.0 or sub_p.size < 2:
+                            row.append(float("nan"))
+                        else:
+                            p_norm = sub_p / p_sum
+                            p_nz = p_norm[p_norm > 0]
+                            ent = -float(np.sum(p_nz * np.log2(p_nz))) / math.log2(sub_p.size)
+                            row.append(ent)
 
-                if include_spec_ent:
-                    sub_p = psd[tot_mask]
-                    p_sum = float(np.sum(sub_p))
-                    if p_sum <= _EPS or sub_p.size < 2:
-                        row.append(float("nan"))
-                    else:
-                        p_norm = sub_p / p_sum
-                        p_nz = p_norm[p_norm > 0]
-                        ent = -float(np.sum(p_nz * np.log2(p_nz))) / math.log2(sub_p.size)
-                        row.append(ent)
-
-                if include_de:
-                    # Gaussian assumption: DE(X) = 0.5 * ln(2 * pi * e * sigma^2)
-                    var_val = float(np.var(x))
-                    if var_val <= _EPS:
-                        row.append(float("nan"))
-                    else:
-                        row.append(0.5 * math.log(2.0 * math.pi * math.e * var_val))
+                    if include_de:
+                        # Gaussian assumption: DE(X) = 0.5 * ln(2 * pi * e * sigma^2)
+                        var_val = float(np.var(x))
+                        if var_val <= 0.0:
+                            row.append(float("nan"))
+                        else:
+                            row.append(0.5 * math.log(2.0 * math.pi * math.e * var_val))
             rows.append(row)
 
         mat = np.asarray(rows, dtype=np.float64)

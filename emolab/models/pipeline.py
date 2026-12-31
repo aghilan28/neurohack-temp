@@ -48,6 +48,7 @@ class FoldPredictionResult:
     fit_ledger_entries: int
     training_seconds: float = 0.0
     time_budget_exceeded: bool = False
+    checkpoint_path: Optional[str] = None
 
 
 class FoldTrainingPipeline:
@@ -77,6 +78,7 @@ class FoldTrainingPipeline:
         imputer: Optional[SimpleImputer] = None
         scaler: Optional[StandardScaler] = None
 
+        checkpoint_path: Optional[str] = None
         if representation == "tabular":
             # Step 1: Fold-local imputation
             if cfg.impute_missing:
@@ -112,7 +114,7 @@ class FoldTrainingPipeline:
                 checkpoint_dir=cfg.checkpoint_dir or cfg.model_params.get("checkpoint_dir"),
                 **{k: v for k, v in cfg.model_params.items() if k in DLTrainingConfig.model_fields and k not in {"device", "seed", "checkpoint_dir"}},
             )
-            PyTorchTrainer().train_fold(
+            dl_res = PyTorchTrainer().train_fold(
                 model=model,
                 X=X,
                 y=y,
@@ -121,6 +123,7 @@ class FoldTrainingPipeline:
                 groups=groups,
                 max_train_seconds=cfg.max_train_seconds,
             )
+            checkpoint_path = dl_res.checkpoint_path
         else:
             # Covariance / SPD representation: no tabular imputer/scaler
             with fold_ctx.guard_fit(
@@ -153,4 +156,5 @@ class FoldTrainingPipeline:
             fit_ledger_entries=len(fold_ctx.ledger.entries_for_fold(fold_ctx.boundary.fold_id)),
             training_seconds=elapsed,
             time_budget_exceeded=exceeded,
+            checkpoint_path=checkpoint_path,
         )

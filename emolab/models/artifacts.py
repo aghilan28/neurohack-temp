@@ -101,14 +101,22 @@ def load_model_artifact(
     (or be rejected when ``trusted_local=False``).
     """
     target = Path(path)
+    norm_expected: Optional[str] = None
+    if expected_sha256 is not None:
+        norm_expected = str(expected_sha256).strip().lower()
+        if len(norm_expected) != 64 or not all(c in "0123456789abcdef" for c in norm_expected):
+            raise ArtifactSecurityError(
+                "Malformed expected_sha256 digest: must be 64 lowercase/uppercase hex characters",
+                context={"path": str(target), "expected_sha256": str(expected_sha256)},
+            )
     if not target.exists():
         raise FileNotFoundError(f"Model artifact not found: {target}")
-    if expected_sha256 is not None:
+    if norm_expected is not None:
         actual = full_sha256_file(target)
-        if actual != expected_sha256:
+        if actual != norm_expected:
             raise ArtifactSecurityError(
-                f"Model artifact SHA-256 mismatch: {actual} != {expected_sha256}",
-                context={"path": str(target), "actual_sha256": actual, "expected_sha256": expected_sha256},
+                f"Model artifact SHA-256 mismatch: {actual} != {norm_expected}",
+                context={"path": str(target), "actual_sha256": actual, "expected_sha256": norm_expected},
             )
     elif not trusted_local:
         raise ArtifactSecurityError(

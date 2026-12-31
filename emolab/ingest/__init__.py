@@ -40,6 +40,7 @@ from .exceptions import (
     UnsupportedFormatError,
 )
 from .inspection import DatasetProfile, InspectionMode, inspect_dataset
+from .mapping import merge_semantic_mappings, semantic_mapping_from_config
 from .payload import RawPayload
 from .readers import (
     BaseReader,
@@ -103,4 +104,6 @@ __all__ = [
     "detect_representation",
     "discover_dataset",
     "inspect_dataset",
+    "merge_semantic_mappings",
+    "semantic_mapping_from_config",
 ]

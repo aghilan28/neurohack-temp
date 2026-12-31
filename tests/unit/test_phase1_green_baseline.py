@@ -67,9 +67,17 @@ def test_p1_2_own_artifact_trust_and_tamper_rejection(tmp_path):
     manifest = json.loads((res.run_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["model_artifact_sha256"] == res.artifact_sha256
 
-    # Own-artifact CLI predict succeeds with exit code 0 without --allow-untrusted-artifact
-    proc_ok = subprocess.run(
+    # Bare CLI predict without --trust-run-sidecar or --trusted-sha256 is rejected
+    proc_bare = subprocess.run(
         [sys.executable, "-m", "emolab", "predict", str(res.model_artifact_path), str(csv_p), "--config", str(cfg_p)],
+        capture_output=True, text=True,
+    )
+    assert proc_bare.returncode == 2
+    assert "Refusing to deserialize untrusted" in proc_bare.stdout
+
+    # Own-artifact CLI predict succeeds with --trust-run-sidecar (anchored to manifest.json)
+    proc_ok = subprocess.run(
+        [sys.executable, "-m", "emolab", "predict", str(res.model_artifact_path), str(csv_p), "--config", str(cfg_p), "--trust-run-sidecar"],
         capture_output=True, text=True,
     )
     assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
@@ -77,7 +85,7 @@ def test_p1_2_own_artifact_trust_and_tamper_rejection(tmp_path):
     # Tampering artifact causes exit code 2 before deserialization
     res.model_artifact_path.write_bytes(b"tampered-bytes")
     proc_bad = subprocess.run(
-        [sys.executable, "-m", "emolab", "predict", str(res.model_artifact_path), str(csv_p), "--config", str(cfg_p)],
+        [sys.executable, "-m", "emolab", "predict", str(res.model_artifact_path), str(csv_p), "--config", str(cfg_p), "--trust-run-sidecar"],
         capture_output=True, text=True,
     )
     assert proc_bad.returncode == 2

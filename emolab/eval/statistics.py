@@ -10,7 +10,7 @@ from scipy.stats import wilcoxon
 
 from .contracts import ModelEvaluationBundle
 from .exceptions import IncompatibleComparisonError
-from .metrics import compute_classification_metrics
+from .metrics import ClassificationMetrics, compute_classification_metrics
 
 
 class BootstrapCIResult(BaseModel):
@@ -83,11 +83,29 @@ def group_bootstrap_ci(
     min_groups: int = 3,
 ) -> BootstrapCIResult:
     """Group-level percentile bootstrap (never resamples dependent windows independently)."""
+    if not (0.0 < confidence < 1.0):
+        raise ValueError(f"confidence must be in (0, 1), got {confidence}")
+    if n_boot < 0:
+        raise ValueError(f"n_boot must be >= 0, got {n_boot}")
     yt = np.asarray(y_true)
     yp = np.asarray(y_pred)
     point = float(metric_fn(yt, yp))
     unique_groups = sorted(set(group_ids))
     n_g = len(unique_groups)
+
+    if n_boot == 0:
+        return BootstrapCIResult(
+            metric_name=metric_name,
+            point_estimate=round(point, 6),
+            ci_low=None,
+            ci_high=None,
+            confidence_level=confidence,
+            n_resamples_requested=n_boot,
+            n_resamples_succeeded=0,
+            resampling_unit=resampling_unit,
+            supported=False,
+            limitations=("n_boot=0 requested; bootstrap CI skipped",),
+        )
 
     if n_g < min_groups:
         return BootstrapCIResult(
@@ -161,6 +179,16 @@ def grouped_permutation_test(
     yt = np.asarray(y_true)
     yp = np.asarray(y_pred)
     obs = float(metric_fn(yt, yp))
+    if n_permutations < 1:
+        return PermutationTestResult(
+            metric_name=metric_name,
+            observed_score=round(obs, 6),
+            p_value=None,
+            n_permutations=n_permutations,
+            permutation_unit=permutation_unit,
+            supported=False,
+            limitations=(f"n_permutations={n_permutations} < 1; permutation test skipped",),
+        )
     unique_groups = sorted(set(group_ids))
     if len(unique_groups) < 3:
         return PermutationTestResult(
@@ -173,10 +201,21 @@ def grouped_permutation_test(
             limitations=(f"Group count ({len(unique_groups)}) < 3; grouped permutation unsupported",),
         )
 
-    # Map each group to its indices and verify within-group label consistency or permute group blocks
+    # Map each group to its indices and verify equal group sizes for exact block permutation
     by_group: dict[str, list[int]] = {g: [] for g in unique_groups}
     for idx, g in enumerate(group_ids):
         by_group[g].append(idx)
+    group_sizes = {len(v) for v in by_group.values()}
+    if len(group_sizes) > 1:
+        return PermutationTestResult(
+            metric_name=metric_name,
+            observed_score=round(obs, 6),
+            p_value=None,
+            n_permutations=n_permutations,
+            permutation_unit=permutation_unit,
+            supported=False,
+            limitations=("Unequal group sizes across permutation units; exact group-block permutation unsupported",),
+        )
 
     rng = np.random.default_rng(seed)
     null_scores: list[float] = []
@@ -186,12 +225,7 @@ def grouped_permutation_test(
         y_perm = np.empty_like(yt)
         for target_g_idx, src_g_idx in enumerate(perm_order):
             target_indices = by_group[unique_groups[target_g_idx]]
-            src_labels = group_blocks[src_g_idx]
-            if len(src_labels) == len(target_indices):
-                y_perm[target_indices] = src_labels
-            else:
-                # Sample with replacement from src_labels if group sizes differ
-                y_perm[target_indices] = rng.choice(src_labels, size=len(target_indices), replace=True)
+            y_perm[target_indices] = group_blocks[src_g_idx]
         null_scores.append(float(metric_fn(y_perm, yp)))
 
     null_arr = np.asarray(null_scores, dtype=np.float64)
@@ -226,6 +260,24 @@ def compare_models(
     if len(bundle_a.folds) != len(bundle_b.folds):
         raise IncompatibleComparisonError("Fold counts differ between models")
 
+    eff_metric = "log_loss_val" if metric_name == "log_loss" else metric_name
+    _valid_metrics = {
+        "accuracy",
+        "balanced_accuracy",
+        "macro_precision",
+        "macro_recall",
+        "macro_f1",
+        "weighted_f1",
+        "cohen_kappa",
+        "mcc",
+        "auroc",
+        "auprc",
+        "log_loss_val",
+        "brier_score",
+    }
+    if eff_metric not in _valid_metrics or eff_metric not in ClassificationMetrics.model_fields:
+        raise IncompatibleComparisonError(f"Unsupported comparison metric_name: {metric_name!r}")
+
     scores_a: list[float] = []
     scores_b: list[float] = []
     for fa, fb in zip(bundle_a.folds, bundle_b.folds):
@@ -233,8 +285,14 @@ def compare_models(
             raise IncompatibleComparisonError(f"Fold {fa.fold_id} sample_ids do not match between models")
         ma = compute_classification_metrics(fa.y_true, fa.y_pred, y_proba=fa.y_proba, class_names=bundle_a.class_names)
         mb = compute_classification_metrics(fb.y_true, fb.y_pred, y_proba=fb.y_proba, class_names=bundle_b.class_names)
-        scores_a.append(float(getattr(ma, metric_name)))
-        scores_b.append(float(getattr(mb, metric_name)))
+        va = getattr(ma, eff_metric)
+        vb = getattr(mb, eff_metric)
+        if va is None or vb is None:
+            raise IncompatibleComparisonError(
+                f"Comparison metric {metric_name!r} is undefined (None) on fold {fa.fold_id}"
+            )
+        scores_a.append(float(va))
+        scores_b.append(float(vb))
 
     diffs = np.asarray(scores_a) - np.asarray(scores_b)
     p_val: Optional[float] = None

@@ -24,7 +24,6 @@ _ALL_TIME_FEATURES = (
     "hjorth_mobility",
     "hjorth_complexity",
 )
-_EPS = 1e-12
 
 
 def _channel_labels(dataset: EEGDataset, n_ch: int) -> tuple[str, ...]:
@@ -40,46 +39,47 @@ def _compute_1d(x: np.ndarray, feats: tuple[str, ...]) -> list[float]:
     if not np.isfinite(x).all():
         return [float("nan")] * len(feats)
 
-    var_val = float(np.var(x))
-    std_val = float(np.std(x))
-    dx = np.diff(x) if n >= 2 else np.array([], dtype=np.float64)
-    var_dx = float(np.var(dx)) if dx.size else 0.0
+    with np.errstate(all="ignore"):
+        var_val = float(np.var(x))
+        std_val = float(np.std(x))
+        dx = np.diff(x) if n >= 2 else np.array([], dtype=np.float64)
+        var_dx = float(np.var(dx)) if dx.size else 0.0
 
-    out: list[float] = []
-    for f in feats:
-        if f == "mean":
-            out.append(float(np.mean(x)))
-        elif f == "var":
-            out.append(var_val)
-        elif f == "std":
-            out.append(std_val)
-        elif f == "rms":
-            out.append(float(np.sqrt(np.mean(x ** 2))))
-        elif f == "skew":
-            out.append(float("nan") if std_val <= _EPS else float(skew(x, bias=False)))
-        elif f == "kurtosis":
-            out.append(float("nan") if std_val <= _EPS else float(kurtosis(x, bias=False)))
-        elif f == "zcr":
-            if n < 2:
-                out.append(float("nan"))
+        out: list[float] = []
+        for f in feats:
+            if f == "mean":
+                out.append(float(np.mean(x)))
+            elif f == "var":
+                out.append(var_val)
+            elif f == "std":
+                out.append(std_val)
+            elif f == "rms":
+                out.append(float(np.sqrt(np.mean(x ** 2))))
+            elif f == "skew":
+                out.append(float("nan") if std_val <= 0.0 else float(skew(x, bias=False)))
+            elif f == "kurtosis":
+                out.append(float("nan") if std_val <= 0.0 else float(kurtosis(x, bias=False)))
+            elif f == "zcr":
+                if n < 2:
+                    out.append(float("nan"))
+                else:
+                    signs = np.signbit(x)
+                    out.append(float(np.sum(signs[:-1] != signs[1:]) / (n - 1)))
+            elif f == "hjorth_activity":
+                out.append(var_val)
+            elif f == "hjorth_mobility":
+                out.append(float("nan") if var_val <= 0.0 else float(np.sqrt(var_dx / var_val)))
+            elif f == "hjorth_complexity":
+                if var_val <= 0.0 or var_dx <= 0.0:
+                    out.append(float("nan"))
+                else:
+                    ddx = np.diff(dx)
+                    var_ddx = float(np.var(ddx))
+                    mob_x = np.sqrt(var_dx / var_val)
+                    mob_dx = np.sqrt(var_ddx / var_dx)
+                    out.append(float(mob_dx / mob_x))
             else:
-                signs = np.signbit(x)
-                out.append(float(np.sum(signs[:-1] != signs[1:]) / (n - 1)))
-        elif f == "hjorth_activity":
-            out.append(var_val)
-        elif f == "hjorth_mobility":
-            out.append(float("nan") if var_val <= _EPS else float(np.sqrt(var_dx / var_val)))
-        elif f == "hjorth_complexity":
-            if var_val <= _EPS or var_dx <= _EPS:
-                out.append(float("nan"))
-            else:
-                ddx = np.diff(dx)
-                var_ddx = float(np.var(ddx))
-                mob_x = np.sqrt(var_dx / var_val)
-                mob_dx = np.sqrt(var_ddx / var_dx)
-                out.append(float(mob_dx / mob_x))
-        else:
-            raise FeatureExtractionError(f"Unknown time-domain feature: {f!r}")
+                raise FeatureExtractionError(f"Unknown time-domain feature: {f!r}")
     return out
 
 

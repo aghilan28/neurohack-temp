@@ -189,6 +189,4 @@ class RiemannianTangentSpaceModel(BaseEmotionModel):
             raise ModelValidationError(
                 f"Covariance channel dimension mismatch: expected ({self._ref.shape[0]}, {self._ref.shape[0]}), got {X.shape[1:]}"
             )
-        return np.asarray(self._clf.predict_proba(_tangent_map(X, self._ref)))
-        validate_spd_batch(X)
         return np.asarray(self._clf.predict_proba(_tangent_map(X, self._ref)), dtype=np.float64)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings as _warnings
+
 import numpy as np
 
 from emolab.contracts import EEGDataset, RepresentationType
@@ -50,7 +52,12 @@ def validate_feature_dataset(dataset: EEGDataset) -> FeatureValidationResult:
     else:
         checks["finite"] = "PASS"
 
-    col_stds = np.nanstd(arr, axis=0) if nonfinite else np.std(arr, axis=0)
+    if nonfinite:
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore", RuntimeWarning)
+            col_stds = np.nanstd(arr, axis=0)
+    else:
+        col_stds = np.std(arr, axis=0)
     const_count = int((col_stds <= 1e-12).sum())
     if const_count > 0:
         warnings.append(f"Found {const_count} constant feature column(s)")

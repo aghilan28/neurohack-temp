@@ -97,6 +97,6 @@ def test_phase10_cli_end_to_end_csv_workflow(tmp_path):
     assert "manifest.json" in rep_out["files"]
 
     model_p = tmp_path / "runs" / "cli_run_1" / "models" / "L1_LOGREG.joblib"
-    pred_out = cmd_predict(model_p, csv_p, config_path=cfg_p, out_csv=tmp_path / "inf.csv")
+    pred_out = cmd_predict(model_p, csv_p, config_path=cfg_p, out_csv=tmp_path / "inf.csv", trust_run_sidecar=True)
     assert pred_out["n_samples"] == 12
     assert (tmp_path / "inf.csv").exists()

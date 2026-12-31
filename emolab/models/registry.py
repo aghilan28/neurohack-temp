@@ -15,6 +15,7 @@ from .dl_architectures import (
     ShallowConvNetModel,
 )
 from .riemannian import RiemannianMDMModel, RiemannianTangentSpaceModel
+from .xgboost_model import XGBOOST_AVAILABLE, XGBoostModel
 
 
 def create_default_model_registry() -> ModelRegistry:
@@ -27,18 +28,7 @@ def create_default_model_registry() -> ModelRegistry:
     reg.register(RiemannianTangentSpaceModel.spec, RiemannianTangentSpaceModel)
 
     # Optional boosting: honest availability invariant (available == (factory is not None))
-    reg.register(
-        ModelSpec(
-            model_id="L5_XGB",
-            family="boosting",
-            required_representation="tabular",
-            supports_proba=True,
-            required_packages=("xgboost",),
-            available=False,
-            description="XGBoost classifier (unavailable: no wrapper/dependency in core .venv)",
-        ),
-        factory=None,
-    )
+    reg.register(XGBoostModel.spec, XGBoostModel if XGBOOST_AVAILABLE else None)
 
     # Deep learning models (requires torch)
     reg.register(EEGNetModel.spec, EEGNetModel if EEGNetModel.spec.available else None)

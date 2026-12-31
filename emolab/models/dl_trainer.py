@@ -62,9 +62,15 @@ class PyTorchTrainer:
 
             # Group-aware inner validation split strictly inside train_indices
             tr_groups = groups[list(fold_ctx.boundary.train_indices)] if groups is not None else None
+            outer_classes = set(np.unique(y_tr_all).tolist())
             if tr_groups is not None and len(set(tr_groups.tolist())) >= 2:
                 gss = GroupShuffleSplit(n_splits=1, test_size=tcfg.val_fraction, random_state=tcfg.seed + fold_ctx.boundary.fold_id)
                 tr_idx, val_idx = next(gss.split(X_tr_all, y_tr_all, tr_groups))
+                if set(np.unique(y_tr_all[tr_idx]).tolist()) != outer_classes:
+                    raise TrainingError(
+                        f"Inner group split for fold {fold_ctx.boundary.fold_id} dropped training class(es); "
+                        "adjust val_fraction or group structure"
+                    )
             elif np.unique(y_tr_all).size >= 2 and all(np.sum(y_tr_all == c) >= 2 for c in np.unique(y_tr_all)):
                 sss = StratifiedShuffleSplit(n_splits=1, test_size=tcfg.val_fraction, random_state=tcfg.seed + fold_ctx.boundary.fold_id)
                 tr_idx, val_idx = next(sss.split(X_tr_all, y_tr_all))
@@ -73,6 +79,10 @@ class PyTorchTrainer:
                 perm = rng.permutation(n_tr)
                 n_val = max(1, int(round(tcfg.val_fraction * n_tr)))
                 val_idx, tr_idx = perm[:n_val], perm[n_val:]
+                if set(np.unique(y_tr_all[tr_idx]).tolist()) != outer_classes:
+                    raise TrainingError(
+                        f"Inner split for fold {fold_ctx.boundary.fold_id} dropped training class(es)"
+                    )
 
             model.init_module(X_tr_all[tr_idx], y_tr_all[tr_idx])
             y_tr_enc = model.encode_labels(y_tr_all[tr_idx])
@@ -93,6 +103,13 @@ class PyTorchTrainer:
 
             opt_cls = {"adamw": torch.optim.AdamW, "adam": torch.optim.Adam, "sgd": torch.optim.SGD}[tcfg.optimizer.lower()]
             optimizer = opt_cls(net.parameters(), lr=tcfg.learning_rate, weight_decay=tcfg.weight_decay)
+            scheduler: Optional[Any] = None
+            if tcfg.lr_scheduler == "cosine":
+                scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=tcfg.epochs)
+            elif tcfg.lr_scheduler == "step":
+                scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=max(1, tcfg.epochs // 3), gamma=0.5)
+            elif tcfg.lr_scheduler is not None:
+                raise TrainingError(f"Unsupported lr_scheduler: {tcfg.lr_scheduler!r}")
             criterion = nn.CrossEntropyLoss()
 
             best_val_loss = float("inf")
@@ -106,13 +123,22 @@ class PyTorchTrainer:
             for ep in range(tcfg.epochs):
                 net.train()
                 ep_loss = 0.0
+                budget_hit = False
                 for xb, yb in tr_loader:
+                    if max_train_seconds is not None and (time.perf_counter() - t0) > max_train_seconds:
+                        stop_reason = "max_train_seconds"
+                        budget_hit = True
+                        break
                     xb, yb = xb.to(device), yb.to(device)
                     optimizer.zero_grad()
                     loss = criterion(net(xb), yb)
                     loss.backward()
                     optimizer.step()
                     ep_loss += float(loss.item()) * xb.shape[0]
+                if budget_hit:
+                    break
+                if scheduler is not None:
+                    scheduler.step()
                 tr_losses.append(ep_loss / len(tr_idx))
 
                 net.eval()

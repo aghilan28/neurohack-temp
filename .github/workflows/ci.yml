@@ -24,11 +24,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[eeg,dev]" pytest-cov
       - name: Ruff lint
-        run: ruff check emolab tests/unit tests/integration tests/adversarial tests/conftest.py
+        run: |
+          ruff --version
+          ruff check emolab tests/unit tests/integration tests/adversarial tests/conftest.py
       - name: Compile check
         run: python -m compileall -q emolab
       - name: Pytest suite with coverage
-        run: pytest -v --cov=emolab --cov-report=term-missing --cov-fail-under=75
+        run: pytest -v --cov=emolab --cov-report=term-missing --cov-fail-under=80
 
   optional-dl:
     runs-on: ubuntu-latest
@@ -42,4 +44,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[eeg,dl,dev]" --extra-index-url https://download.pytorch.org/whl/cpu
       - name: Pytest DL tests (must not skip)
-        run: pytest tests/unit/test_phase8_dl_models.py tests/integration/test_phase2_journeys.py tests/integration/test_phase2_cli_journeys.py -v
+        shell: bash
+        run: |
+          set -o pipefail
+          python -c "import torch; print('torch:', torch.__version__)"
+          pytest tests/unit/test_phase8_dl_models.py tests/integration/test_phase2_journeys.py tests/integration/test_phase2_cli_journeys.py -v -rs | tee dl_pytest.log
+          if grep -q "SKIPPED" dl_pytest.log; then echo "ERROR: DL tests skipped!"; exit 1; fi

@@ -40,9 +40,28 @@ class CsvReader(BaseReader):
             sep = "\t" if Path(path).suffix.lower() == ".tsv" else ","
         nrows = opts.get("nrows")
         try:
-            df = pd.read_csv(path, sep=sep, nrows=nrows)
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                first_line = fh.readline()
+            if first_line:
+                raw_headers = [h.strip().strip('"').strip("'") for h in first_line.rstrip("\r\n").split(sep)]
+                if len(set(raw_headers)) != len(raw_headers):
+                    raise ReaderExecutionError(
+                        f"Duplicate CSV column headers after stripping whitespace in {path}: {raw_headers}",
+                        context={"path": path, "columns": raw_headers},
+                    )
+            df = pd.read_csv(path, sep=sep, nrows=nrows, skipinitialspace=True)
+        except ReaderExecutionError:
+            raise
         except Exception as exc:
             raise ReaderExecutionError(f"Failed to parse CSV {path}: {exc}", context={"path": path}) from exc
+
+        stripped_cols = [str(c).strip() for c in df.columns]
+        if len(set(stripped_cols)) != len(stripped_cols):
+            raise ReaderExecutionError(
+                f"Duplicate CSV column headers after stripping whitespace in {path}: {stripped_cols}",
+                context={"path": path, "columns": stripped_cols},
+            )
+        df.columns = stripped_cols
 
         numeric_cols = tuple(str(c) for c in df.select_dtypes(include="number").columns)
         non_numeric_cols = tuple(str(c) for c in df.columns if str(c) not in set(numeric_cols))

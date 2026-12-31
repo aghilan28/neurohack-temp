@@ -52,6 +52,7 @@ from .riemannian import (
     validate_spd_batch,
 )
 from .selection import ModelSelectionResult, select_best_model_nested
+from .xgboost_model import XGBOOST_AVAILABLE, XGBoostModel
 
 __all__ = [
     "ARTIFACT_VERSION_V2",
@@ -87,6 +88,8 @@ __all__ = [
     "ShrinkageLDAModel",
     "TORCH_AVAILABLE",
     "TrainingError",
+    "XGBOOST_AVAILABLE",
+    "XGBoostModel",
     "create_default_model_registry",
     "evaluate_model_eligibility",
     "load_dl_checkpoint",

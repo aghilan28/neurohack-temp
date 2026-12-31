@@ -1,6 +1,6 @@
 # NeuroVision (`emolab`) — EEG Emotion Classification Platform
 
-**Version:** `0.2.0rc1` · **Competition:** NeuroHack 2027 (BioGen Track, Shaastra 2027, IIT Madras)
+**Version:** `0.2.0rc2` · **Competition:** NeuroHack 2027 (BioGen Track, Shaastra 2027, IIT Madras)
 
 NeuroVision (`emolab`) is a CPU-capable, leakage-governed Python modular monolith for EEG emotion classification supporting **Continuous EEG**, **Epoched EEG**, and **Pre-extracted Features**.
 
@@ -18,7 +18,7 @@ NeuroVision (`emolab`) is a CPU-capable, leakage-governed Python modular monolit
 - `emolab/models/` — Classical (`L0_MAJORITY`, `L1_LOGREG`, `L2_LDA`, `L3_SVM`), internal NumPy/SciPy Riemannian (`L6_MDM`, `L6_TS`), optional PyTorch DL (`L7_EEGNET`, `L7_SHALLOW_CONVNET`, `L7_DEEP_CONVNET` via `PyTorchTrainer`), Artifact v2 (`2.0.0`), and trusted-local/SHA-256 artifact security policy.
 - `emolab/eval/`, `emolab/interpret/`, `emolab/report/`, `emolab/cli/`, `emolab/pipeline.py` — Repeated-split-aware evaluation, group bootstrap CIs, permutation tests, linear feature importance, JSON/CSV/Markdown reports, and CLI.
 
-> **Note on `foundation/` and `configuration/`:** `foundation/` contains preserved vendored infrastructure wired via `emolab/_compat.py`. `configuration/` contains an unused FastAPI/SQLAlchemy development skeleton and is not an operational API.
+> **Note on `foundation/` and `configuration/`:** `foundation/` contains preserved vendored infrastructure used by `emolab`. `configuration/` contains an unused FastAPI/SQLAlchemy development skeleton and is not an operational API.
 
 ---
 
@@ -59,13 +59,13 @@ Required CSV columns for `examples/minimal_csv.yaml` (`examples/sample_features.
 # 3. Run training & evaluation (writes runs/demo_run/ with model + .sha256 sidecar)
 .\.venv\Scripts\python.exe -m emolab run examples\minimal_csv.yaml --run-id demo_run
 
-# 4. Predict with the run-generated Artifact v2 model (verified automatically via .sha256 sidecar)
-.\.venv\Scripts\python.exe -m emolab predict runs\demo_run\models\L1_LOGREG.joblib examples\sample_features.csv --config examples\minimal_csv.yaml --out runs\demo_run\preds.csv
+# 4. Predict with the run-generated Artifact v2 model (explicitly anchored via run manifest + .sha256 sidecar)
+.\.venv\Scripts\python.exe -m emolab predict runs\demo_run\models\L1_LOGREG.joblib examples\sample_features.csv --config examples\minimal_csv.yaml --trust-run-sidecar --out runs\demo_run\preds.csv
 ```
 
 ---
 
 ## 4. Security & Known Limitations
 
-- **Artifact Deserialization:** Joblib/pickle deserialization is **denied by default** (`trusted_local=False`). Run-generated models include a `<model_path>.sha256` sidecar for run-local integrity checking (not an independent cryptographic trust anchor for externally supplied files). External artifacts require `--trusted-sha256 <sha256>` (or explicit `--allow-untrusted-artifact`).
+- **Artifact Deserialization:** Joblib/pickle deserialization is **denied by default** (`trusted_local=False`). Run-generated models include a `<model_path>.sha256` sidecar, which is only accepted when explicitly requested via `--trust-run-sidecar` and verified against the run's `manifest.json`. External artifacts require `--trusted-sha256 <sha256>` (or explicit `--allow-untrusted-artifact`).
 - **Known Limitations:** See [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) for current optional-dependency, real-EEG dataset validation, and platform status.

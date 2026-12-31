@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Optional
 
 import numpy as np
 
 from .base import BaseEmotionModel, ModelSpec
-from .dl_contracts import TORCH_AVAILABLE, validate_dl_tensor_and_labels
+from .dl_contracts import TORCH_AVAILABLE, DLTrainingConfig, validate_dl_tensor_and_labels
 from .exceptions import ModelNotFittedError, ModelUnavailableError, ModelValidationError
 
 if TORCH_AVAILABLE:
@@ -151,7 +152,17 @@ class _BaseTorchModel(BaseEmotionModel):
         self._label_to_idx = {lbl: idx for idx, lbl in enumerate(self._idx_to_label)}
         self._n_channels = n_ch
         self._n_timepoints = n_t
-        self._module = self._module_cls(n_ch, n_t, len(classes), **self._params)
+        sig = inspect.signature(self._module_cls.__init__)
+        allowed_arch = set(sig.parameters.keys()) - {"self", "n_channels", "n_timepoints", "n_classes"}
+        allowed_trainer = set(DLTrainingConfig.model_fields.keys()) | {"max_train_seconds", "probability"}
+        unknown = sorted(k for k in self._params if k not in allowed_arch and k not in allowed_trainer)
+        if unknown:
+            raise ModelValidationError(
+                f"Unknown parameters for {self.spec.model_id}: {unknown}",
+                context={"model_id": self.spec.model_id, "unknown_params": unknown},
+            )
+        arch_params = {k: v for k, v in self._params.items() if k in allowed_arch}
+        self._module = self._module_cls(n_ch, n_t, len(classes), **arch_params)
         self._fitted = False
 
     def encode_labels(self, y: np.ndarray) -> np.ndarray:
@@ -180,10 +191,10 @@ class _BaseTorchModel(BaseEmotionModel):
         if device == "cuda" and not torch.cuda.is_available():
             raise ModelValidationError("device='cuda' requested but CUDA is not available")
         dev = torch.device("cuda" if (device in {"cuda", "auto"} and torch.cuda.is_available()) else "cpu")
-        self.init_module(X, y)
-        y_enc = self.encode_labels(y)
         torch.manual_seed(seed)
         rng = np.random.default_rng(seed)
+        self.init_module(X, y)
+        y_enc = self.encode_labels(y)
         arr = X[:, None, :, :] if X.ndim == 3 else np.transpose(X, (0, 3, 1, 2))
         self._module = self._module.to(dev)
         opt = torch.optim.AdamW(self._module.parameters(), lr=lr)

@@ -19,7 +19,7 @@ def test_end_to_end_windowed_features_into_adaptive_splits():
     fe = FeatureEngine()
     we = WindowingEngine()
 
-    for s_idx in range(3):
+    for s_idx in range(4):
         cont = EEGDataset(
             identity=DatasetIdentity(dataset_id=f"rec_{s_idx}", dataset_version="v1"),
             representation_type=RepresentationType.CONTINUOUS_EEG,
@@ -49,10 +49,10 @@ def test_end_to_end_windowed_features_into_adaptive_splits():
     )
 
     plan = AdaptiveSplitSelector().generate_splits(combined, protocol_id=ProtocolID.P01_LOSO)
-    assert plan.n_folds == 3
+    assert plan.n_folds == 4
     assert plan.permitted_claim.executed_protocol == "P01"
 
     for boundary in plan.manifest.folds:
         ctx = FoldContext(boundary)
         with ctx.guard_fit(combined.data, combined.labels, component_name="FoldScaler", operation_category=OperationCategory.LEARNED_TRANSFORM) as g:
-            assert g.X_train.shape[0] == 4
+            assert g.X_train.shape[0] == 6

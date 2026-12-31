@@ -21,6 +21,41 @@ class SubmissionSchema(BaseModel):
     required_columns: tuple[str, ...] = ()
 
 
+def _validate_prediction_inputs(
+    sample_ids: tuple[str, ...],
+    y_pred: np.ndarray,
+    class_names: tuple[str, ...],
+    y_proba: Optional[np.ndarray],
+    *,
+    allow_duplicate_ids: bool = False,
+) -> None:
+    if len(sample_ids) != len(y_pred):
+        raise ValueError(f"sample_ids ({len(sample_ids)}) != y_pred ({len(y_pred)})")
+    if not allow_duplicate_ids and len(set(sample_ids)) != len(sample_ids):
+        raise ValueError("sample_ids must be unique")
+    if not class_names:
+        raise ValueError("class_names must not be empty")
+    yp_arr = np.asarray(y_pred)
+    if yp_arr.ndim != 1:
+        raise ValueError(f"y_pred must be 1-D, got shape {yp_arr.shape}")
+    for i, val in enumerate(yp_arr):
+        if isinstance(val, (bool, np.bool_)):
+            raise ValueError(f"y_pred[{i}]={val!r} is boolean, expected integer class index")
+        iv = int(val)
+        if float(val) != float(iv) or iv < 0 or iv >= len(class_names):
+            raise ValueError(
+                f"y_pred[{i}]={val!r} is out of valid class index range [0, {len(class_names) - 1}]"
+            )
+    if y_proba is not None:
+        pr = np.asarray(y_proba, dtype=np.float64)
+        if pr.shape != (len(sample_ids), len(class_names)):
+            raise ValueError(f"y_proba shape {pr.shape} != ({len(sample_ids)}, {len(class_names)})")
+        if not np.all(np.isfinite(pr)):
+            raise ValueError("y_proba must contain only finite values")
+        if np.any(pr < -1e-6) or not np.allclose(pr.sum(axis=1), 1.0, atol=1e-3):
+            raise ValueError("y_proba rows must be non-negative probabilities summing to 1.0")
+
+
 class PredictionExporter:
     """Exports predictions with preserved sample identities (works without y_true)."""
 
@@ -34,17 +69,11 @@ class PredictionExporter:
         y_proba: Optional[np.ndarray] = None,
         schema: Optional[SubmissionSchema] = None,
         overwrite: bool = False,
+        allow_duplicate_ids: bool = False,
     ) -> Path:
         sc = schema or SubmissionSchema()
-        if len(sample_ids) != len(y_pred):
-            raise ValueError(f"sample_ids ({len(sample_ids)}) != y_pred ({len(y_pred)})")
-        if y_proba is not None and y_proba.shape != (len(sample_ids), len(class_names)):
-            raise ValueError(f"y_proba shape {y_proba.shape} != ({len(sample_ids)}, {len(class_names)})")
+        _validate_prediction_inputs(sample_ids, y_pred, class_names, y_proba, allow_duplicate_ids=allow_duplicate_ids)
 
-        target = Path(path)
-        if target.exists() and not overwrite:
-            raise FileExistsError(f"Prediction file already exists (refusing silent overwrite): {target}")
-        target.parent.mkdir(parents=True, exist_ok=True)
         headers = [sc.id_column, sc.prediction_column]
         if sc.include_probabilities and y_proba is not None:
             headers.extend(f"{sc.probability_prefix}{c}" for c in class_names)
@@ -52,6 +81,11 @@ class PredictionExporter:
         for req in sc.required_columns:
             if req not in headers:
                 raise ValueError(f"SubmissionSchema required_column {req!r} missing from export headers {headers}")
+
+        target = Path(path)
+        if target.exists() and not overwrite:
+            raise FileExistsError(f"Prediction file already exists (refusing silent overwrite): {target}")
+        target.parent.mkdir(parents=True, exist_ok=True)
 
         with open(target, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
@@ -75,9 +109,9 @@ class PredictionExporter:
         dataset_id: str,
         y_proba: Optional[np.ndarray] = None,
         overwrite: bool = False,
+        allow_duplicate_ids: bool = False,
     ) -> Path:
-        if len(sample_ids) != len(y_pred):
-            raise ValueError(f"sample_ids ({len(sample_ids)}) != y_pred ({len(y_pred)})")
+        _validate_prediction_inputs(sample_ids, y_pred, class_names, y_proba, allow_duplicate_ids=allow_duplicate_ids)
         target = Path(path)
         if target.exists() and not overwrite:
             raise FileExistsError(f"Prediction file already exists (refusing silent overwrite): {target}")

@@ -9,6 +9,7 @@ from emolab.config import EmolabConfig
 from emolab.contracts import (
     EEGDataset,
     Field,
+    FieldState,
     OperationStatus,
     PreprocessingState,
     PreprocessingStepRecord,
@@ -108,12 +109,19 @@ class PreprocessingEngine:
             prep_cfg = config.preprocessing if config else None
             sig_cfg = config.signal if config else None
 
-            if target_unit is not None and cur_units.value != target_unit:
-                u_res = convert_units(cur_data, cur_units, target_unit)
-                if u_res.converted:
-                    cur_data = u_res.data
-                    cur_units = Field.declared(u_res.target_unit, source="unit_conversion")
-                    _add_step("unit_conversion", {"from": u_res.source_unit, "to": u_res.target_unit, "factor": u_res.scale_factor})
+            if target_unit is not None:
+                if cur_units.state not in {FieldState.KNOWN, FieldState.DECLARED} or not cur_units.value:
+                    raise PolicyError(
+                        f"Cannot convert or verify units against target_unit={target_unit!r}: "
+                        f"dataset units are {cur_units.state.value}",
+                        context={"target_unit": target_unit, "unit_state": cur_units.state.value},
+                    )
+                if cur_units.value != target_unit:
+                    u_res = convert_units(cur_data, cur_units, target_unit)
+                    if u_res.converted:
+                        cur_data = u_res.data
+                        cur_units = Field.declared(u_res.target_unit, source="unit_conversion")
+                        _add_step("unit_conversion", {"from": u_res.source_unit, "to": u_res.target_unit, "factor": u_res.scale_factor})
 
             if prep_cfg and prep_cfg.band_hz is not None and bp_st != OperationStatus.PERFORMED:
                 f_res = apply_filter(

@@ -8,7 +8,6 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict
 from sklearn.metrics import (
     average_precision_score,
-    balanced_accuracy_score,
     brier_score_loss,
     cohen_kappa_score,
     f1_score,
@@ -36,8 +35,8 @@ class ClassificationMetrics(BaseModel):
     macro_recall: float
     macro_f1: float
     weighted_f1: float
-    cohen_kappa: float
-    mcc: float
+    cohen_kappa: Optional[float] = None
+    mcc: Optional[float] = None
     auroc: Optional[float] = None
     auprc: Optional[float] = None
     log_loss_val: Optional[float] = None
@@ -71,13 +70,21 @@ def compute_classification_metrics(
         warnings.append(f"Missing classes in y_true: {sorted(set(labels_all) - present)}")
 
     acc = float(np.mean(yt == yp))
-    bal_acc = float(balanced_accuracy_score(yt, yp))
+    cm_arr = np.asarray(cm, dtype=np.float64)
+    row_sums = cm_arr.sum(axis=1)
+    present_mask = row_sums > 0
+    bal_acc = float(np.mean(np.diag(cm_arr)[present_mask] / row_sums[present_mask])) if present_mask.any() else 0.0
     macro_p = float(precision_score(yt, yp, labels=labels_all, average="macro", zero_division=0))
     macro_r = float(recall_score(yt, yp, labels=labels_all, average="macro", zero_division=0))
     macro_f1 = float(f1_score(yt, yp, labels=labels_all, average="macro", zero_division=0))
     weighted_f1 = float(f1_score(yt, yp, labels=labels_all, average="weighted", zero_division=0))
-    kappa = float(cohen_kappa_score(yt, yp, labels=labels_all)) if len(present) >= 2 else 0.0
-    mcc = float(matthews_corrcoef(yt, yp)) if len(present) >= 2 else 0.0
+    if len(present) >= 2:
+        kappa: Optional[float] = round(float(cohen_kappa_score(yt, yp, labels=labels_all)), 6)
+        mcc: Optional[float] = round(float(matthews_corrcoef(yt, yp)), 6)
+    else:
+        kappa = None
+        mcc = None
+        warnings.append("Cohen's kappa and MCC undefined for single-class y_true")
 
     per_class: dict[str, dict[str, Any]] = {}
     auroc_val: Optional[float] = None
@@ -91,10 +98,10 @@ def compute_classification_metrics(
             raise MetricValidationError(f"y_proba shape {probs.shape} != expected ({yt.size}, {k})")
         if not np.isfinite(probs).all():
             raise MetricValidationError("y_proba contains NaN or Inf")
-        _, f_per_class = foundation_compute_metrics(probs, yt, class_names)
-        per_class = f_per_class
 
         if len(present) >= 2:
+            _, f_per_class = foundation_compute_metrics(probs, yt, class_names)
+            per_class = f_per_class
             try:
                 if k == 2:
                     auroc_val = float(roc_auc_score(yt, probs[:, 1]))
@@ -116,6 +123,20 @@ def compute_classification_metrics(
                 warnings.append(f"Probability metric warning: {exc}")
         else:
             warnings.append("AUROC/AUPRC undefined for single-class y_true")
+            for c, name in enumerate(class_names):
+                tp = int(cm[c, c])
+                fn = int(cm[c, :].sum() - tp)
+                fp = int(cm[:, c].sum() - tp)
+                prec = tp / (tp + fp) if (tp + fp) else 0.0
+                rec = tp / (tp + fn) if (tp + fn) else 0.0
+                f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
+                per_class[name] = {
+                    "support": int(tp + fn),
+                    "precision": round(prec, 6),
+                    "recall": round(rec, 6),
+                    "f1": round(f1, 6),
+                    "auroc": None,
+                }
     else:
         warnings.append("Probabilities unavailable; AUROC/AUPRC/log_loss/Brier skipped")
         for c, name in enumerate(class_names):
@@ -142,8 +163,8 @@ def compute_classification_metrics(
         macro_recall=round(macro_r, 6),
         macro_f1=round(macro_f1, 6),
         weighted_f1=round(weighted_f1, 6),
-        cohen_kappa=round(kappa, 6),
-        mcc=round(mcc, 6),
+        cohen_kappa=kappa,
+        mcc=mcc,
         auroc=round(auroc_val, 6) if auroc_val is not None else None,
         auprc=round(auprc_val, 6) if auprc_val is not None else None,
         log_loss_val=round(ll_val, 6) if ll_val is not None else None,

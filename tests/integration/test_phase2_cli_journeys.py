@@ -116,7 +116,7 @@ def test_p2_2_fif_annotations_and_event_anchored_windowing(tmp_path):
     rng = np.random.default_rng(22)
     sfreq = 128.0
     raw = mne.io.RawArray(rng.normal(size=(3, int(sfreq * 10))) * 1e-5, mne.create_info(["C3", "C4", "Cz"], sfreq, "eeg"))
-    raw.set_annotations(mne.Annotations(onset=[0.0, 5.0], duration=[4.0, 4.0], description=["sad", "happy"]))
+    raw.set_annotations(mne.Annotations(onset=[0.0, 2.5, 5.0, 7.5], duration=[2.0, 2.0, 2.0, 2.0], description=["sad", "happy", "sad", "happy"]))
     fif_p = tmp_path / "annotated_raw.fif"
     raw.save(fif_p, overwrite=True, verbose=False)
 
@@ -127,7 +127,7 @@ def test_p2_2_fif_annotations_and_event_anchored_windowing(tmp_path):
         f"dataset:\n  path: {fif_p.as_posix()}\n  require_labels: true\n"
         "labels:\n  class_names: [sad, happy]\n  mapping: {sad: 0, happy: 1}\n"
         "features:\n  window_sec: 1.0\n  overlap: 0.0\n"
-        "model:\n  model_id: L1_LOGREG\nevaluation:\n  protocol_id: P10\n  n_splits: 2\n",
+        "model:\n  model_id: L1_LOGREG\nevaluation:\n  protocol_id: P10\n  n_splits: 3\n",
         encoding="utf-8",
     )
     proc = _run_cli("run", str(cfg_p), "--run-id", "cli_fif")
@@ -146,7 +146,7 @@ def test_p2_2_fif_annotations_and_event_anchored_windowing(tmp_path):
         stop_at_next_event=True,
     )
     assert w_res.n_windows == 8
-    assert w_res.dataset.labels.tolist() == [0, 0, 0, 0, 1, 1, 1, 1]
+    assert w_res.dataset.labels.tolist() == [0, 0, 1, 1, 0, 0, 1, 1]
 
 
 def test_p2_3_continuous_directory_aggregation(eeg_fixture_paths, tmp_path):

@@ -7,38 +7,15 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from emolab.config import EmolabConfig, load_config
+from emolab.config import load_config
 from emolab.eval import EvaluationEngine, ModelEvaluationBundle, compare_models
-from emolab.ingest import IngestionService, SemanticMapping
+from emolab.ingest import IngestionService, SemanticMapping, semantic_mapping_from_config
 from emolab.models import load_model_artifact, read_artifact_sidecar
 from emolab.pipeline import NeuroVisionPipeline
 from emolab.report import PredictionExporter, ReportGenerator
 
 
-def _mapping_from_config(cfg: EmolabConfig) -> SemanticMapping:
-    return SemanticMapping(
-        subject_field=cfg.metadata.subject_field,
-        session_field=cfg.metadata.session_field,
-        trial_field=cfg.metadata.trial_field,
-        stimulus_field=cfg.metadata.stimulus_field,
-        group_field=cfg.metadata.group_field,
-        label_field=cfg.labels.target_field,
-        label_mapping=cfg.labels.mapping,
-        class_names=cfg.labels.class_names,
-        feature_columns=cfg.metadata.feature_columns,
-        array_key=cfg.dataset.array_key,
-        label_key=cfg.dataset.label_key,
-        subject_key=cfg.dataset.subject_key,
-        session_key=cfg.dataset.session_key,
-        trial_key=cfg.dataset.trial_key,
-        stimulus_key=cfg.dataset.stimulus_key,
-        group_key=cfg.dataset.group_key,
-        sidecar_path=cfg.dataset.sidecar_path,
-        require_labels=cfg.dataset.require_labels,
-        sampling_frequency_hz=cfg.signal.sfreq_hz,
-        units=cfg.signal.units,
-        channel_labels=cfg.signal.channels,
-    )
+_mapping_from_config = semantic_mapping_from_config
 
 
 def _load_bundle(run_dir: Path) -> ModelEvaluationBundle:
@@ -89,16 +66,44 @@ def cmd_predict(
     out_csv: Optional[str | Path] = None,
     trusted_sha256: Optional[str] = None,
     allow_untrusted_artifact: bool = False,
+    trust_run_sidecar: bool = False,
 ) -> dict:
-    """Run CLI prediction; verifies run-local ``.sha256`` sidecar when no explicit trust flag is set.
+    """Run CLI prediction; requires explicit trust via ``--trusted-sha256``, ``--trust-run-sidecar``, or ``--allow-untrusted-artifact``."""
+    from emolab.models.exceptions import ArtifactSecurityError
 
-    Note: A co-located ``.sha256`` sidecar provides run-local integrity metadata,
-    not an independent cryptographic trust anchor for externally supplied artifacts.
-    """
     cfg = load_config(config_path) if config_path else None
     eff_sha = trusted_sha256
-    if eff_sha is None and not allow_untrusted_artifact:
-        eff_sha = read_artifact_sidecar(model_path)
+    if eff_sha is None and trust_run_sidecar:
+        sidecar_sha = read_artifact_sidecar(model_path)
+        if sidecar_sha is None:
+            raise ArtifactSecurityError(
+                f"No .sha256 sidecar found for --trust-run-sidecar: {model_path}",
+                context={"path": str(model_path)},
+            )
+        m_path = Path(model_path).resolve()
+        manifest_p = m_path.parent.parent / "manifest.json"
+        if not manifest_p.exists():
+            raise ArtifactSecurityError(
+                f"Run manifest.json not found to anchor --trust-run-sidecar: {manifest_p}",
+                context={"path": str(model_path), "manifest_path": str(manifest_p)},
+            )
+        try:
+            manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ArtifactSecurityError(
+                f"Corrupt run manifest.json at {manifest_p}: {exc}",
+                context={"path": str(model_path), "manifest_path": str(manifest_p)},
+            ) from exc
+        if not isinstance(manifest, dict):
+            raise ArtifactSecurityError(f"Invalid manifest.json structure at {manifest_p}")
+        rel_model = m_path.relative_to(manifest_p.parent).as_posix()
+        manifest_sha = manifest.get("model_artifact_sha256") or (manifest.get("files") or {}).get(rel_model)
+        if not isinstance(manifest_sha, str) or manifest_sha.strip().lower() != sidecar_sha.lower():
+            raise ArtifactSecurityError(
+                f"Run manifest.json digest does not match .sha256 sidecar for {m_path}",
+                context={"sidecar_sha256": sidecar_sha, "manifest_sha256": manifest_sha},
+            )
+        eff_sha = manifest_sha.strip().lower()
 
     meta = load_model_artifact(
         model_path,
@@ -110,7 +115,7 @@ def cmd_predict(
     else:
         fnames = tuple(meta.get("feature_names") or ())
         mapping = SemanticMapping(feature_columns=fnames) if fnames else None
-    ing = IngestionService().ingest(dataset_path, config=cfg, mapping=mapping)
+    ing = IngestionService().ingest(dataset_path, config=cfg, mapping=mapping, require_labels=False)
     out = NeuroVisionPipeline().predict(
         model_path,
         ing.dataset,
@@ -199,6 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pred.add_argument("--out", default=None)
     p_pred.add_argument("--trusted-sha256", default=None)
     p_pred.add_argument("--allow-untrusted-artifact", action="store_true")
+    p_pred.add_argument("--trust-run-sidecar", action="store_true")
 
     p_eval = sub.add_parser("evaluate", help="Evaluate a saved run directory")
     p_eval.add_argument("run_dir")
@@ -237,6 +243,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 out_csv=args.out,
                 trusted_sha256=args.trusted_sha256,
                 allow_untrusted_artifact=args.allow_untrusted_artifact,
+                trust_run_sidecar=args.trust_run_sidecar,
             ), indent=2))
         elif args.command == "evaluate":
             print(json.dumps(cmd_evaluate(args.run_dir, n_boot=args.n_boot, n_permutations=args.n_permutations), indent=2))

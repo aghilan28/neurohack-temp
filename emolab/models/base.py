@@ -101,7 +101,13 @@ class ModelRegistry:
                 f"Model {model_id!r} is unavailable; missing required packages: {spec.required_packages}",
                 context={"model_id": model_id, "required_packages": spec.required_packages},
             )
-        return self._factories[model_id](**params)
+        try:
+            return self._factories[model_id](**params)
+        except TypeError as exc:
+            raise ModelValidationError(
+                f"Invalid parameters for model {model_id!r}: {exc}",
+                context={"model_id": model_id, "params": params},
+            ) from exc
 
     def check_compatibility(self, model_id: str, representation: str) -> None:
         spec = self.get_spec(model_id)

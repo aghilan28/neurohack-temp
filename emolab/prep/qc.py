@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import Any
+import warnings
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict
@@ -59,6 +60,18 @@ class QCReport(BaseModel):
     usable: bool = True
 
 
+def _nanstd_safe(arr: np.ndarray, axis: int | tuple[int, ...]) -> np.ndarray:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanstd(arr, axis=axis)
+
+
+def _nanmax_safe(arr: np.ndarray, axis: int | tuple[int, ...]) -> np.ndarray:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmax(arr, axis=axis)
+
+
 class QualityControlEngine:
     """Deterministic, representation-aware quality-control engine."""
 
@@ -94,7 +107,7 @@ class QualityControlEngine:
 
         if rep == RepresentationType.PRE_EXTRACTED_FEATURES:
             # Feature-level checks
-            col_stds = np.nanstd(arr, axis=0) if nonfinite_count else np.std(arr, axis=0)
+            col_stds = _nanstd_safe(arr, axis=0) if nonfinite_count else np.std(arr, axis=0)
             const_idx = [i for i, s in enumerate(col_stds) if s <= self.flat_std_threshold]
             const_names = tuple(
                 dataset.feature_names[i] if i < len(dataset.feature_names) else f"f{i}"
@@ -140,11 +153,11 @@ class QualityControlEngine:
 
             # Channel-level flat & amplitude checks
             if rep == RepresentationType.CONTINUOUS_EEG:
-                stds = np.nanstd(arr, axis=1)
-                max_abs = np.nanmax(np.abs(arr), axis=1)
+                stds = _nanstd_safe(arr, axis=1)
+                max_abs = _nanmax_safe(np.abs(arr), axis=1)
             else:
-                stds = np.nanstd(arr, axis=(0, 2))
-                max_abs = np.nanmax(np.abs(arr), axis=(0, 2))
+                stds = _nanstd_safe(arr, axis=(0, 2))
+                max_abs = _nanmax_safe(np.abs(arr), axis=(0, 2))
 
             flat_ch = tuple(
                 dataset.channels[i].original_label if i < len(dataset.channels) else f"ch{i}"
@@ -186,7 +199,7 @@ class QualityControlEngine:
             ))
 
             if rep == RepresentationType.EPOCHED_EEG:
-                ep_stds = np.nanstd(arr, axis=(1, 2))
+                ep_stds = _nanstd_safe(arr, axis=(1, 2))
                 flat_ep = tuple(f"epoch_{i}" for i, s in enumerate(ep_stds) if s <= self.flat_std_threshold)
                 checks.append(QCResult(
                     check_id="QC_FLAT_EPOCHS",
@@ -199,7 +212,7 @@ class QualityControlEngine:
                     affected_identities=flat_ep,
                 ))
 
-                ep_ch_stds = np.nanstd(arr, axis=2)  # (n_epochs, n_channels)
+                ep_ch_stds = _nanstd_safe(arr, axis=2)  # (n_epochs, n_channels)
                 flat_ep_ch: list[str] = []
                 for ep_i in range(ep_ch_stds.shape[0]):
                     for ch_i in range(ep_ch_stds.shape[1]):

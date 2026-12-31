@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -36,6 +37,21 @@ from emolab.prep import PreprocessingEngine, PreprocessingProfile, WindowingConf
 from emolab.report import PredictionExporter, ReportArtifact, ReportGenerator
 from emolab.splits import AdaptiveSplitSelector, FitLedger, FoldContext
 from emolab.tracking import config_fingerprint, short_id
+
+
+_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _validate_run_id(run_id: str, base_runs: Path) -> Path:
+    if not _RUN_ID_PATTERN.match(run_id) or ".." in run_id:
+        raise ValueError(
+            f"Invalid run_id {run_id!r}: must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$ and must not contain '..'"
+        )
+    base_resolved = base_runs.resolve()
+    resolved = (base_resolved / run_id).resolve()
+    if not resolved.is_relative_to(base_resolved) or resolved == base_resolved:
+        raise ValueError(f"Invalid run_id {run_id!r}: escapes runs directory {base_runs}")
+    return base_runs / run_id
 
 
 @dataclass(frozen=True)
@@ -79,6 +95,10 @@ class NeuroVisionPipeline:
         runs_dir: Optional[str | Path] = None,
     ) -> RunResult:
         """Execute the full NeuroVision pipeline into an immutable ``runs/<run_id>/`` directory."""
+        base_runs = Path(runs_dir) if runs_dir else config.project.runs_dir
+        if run_id is not None:
+            _validate_run_id(run_id, base_runs)
+
         if dataset is None:
             src = source or config.dataset.path
             if src is None:
@@ -107,6 +127,7 @@ class NeuroVisionPipeline:
             cur_ds,
             config,
             profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
+            target_unit=config.signal.units,
             window_cfg=win_cfg,
         )
         prepared_ds = prep_res.dataset
@@ -157,7 +178,7 @@ class NeuroVisionPipeline:
         cfg_fp = config_fingerprint(config)
         eff_run_id = run_id or short_id("run", {"ds": plan.manifest.dataset_fingerprint, "cfg": cfg_fp, "m": model_id})
         base_runs = Path(runs_dir) if runs_dir else config.project.runs_dir
-        run_dir = base_runs / eff_run_id
+        run_dir = _validate_run_id(eff_run_id, base_runs)
         if (run_dir / "manifest.json").exists():
             raise FileExistsError(f"Run directory already exists (refusing silent overwrite): {run_dir}")
 
@@ -374,7 +395,9 @@ class NeuroVisionPipeline:
                 y_pred=yp,
                 class_names=class_names,
                 y_proba=ypr,
+                allow_duplicate_ids=(plan.manifest.protocol_id == "P05"),
             )
+        extra_manifest = {"dl_checkpoint": last_res.checkpoint_path} if last_res.checkpoint_path else None
         report_art = self.report_gen.write_run_reports(
             run_dir,
             summary,
@@ -382,6 +405,7 @@ class NeuroVisionPipeline:
             model_artifact_path=str(model_path.relative_to(run_dir).as_posix()),
             model_artifact_sha256=artifact_sha,
             artifact_policy=artifact_policy,
+            extra_manifest=extra_manifest,
         )
 
         return RunResult(

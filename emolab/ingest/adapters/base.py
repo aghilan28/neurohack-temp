@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import json
+from pathlib import Path
 from typing import Optional
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict
 
 from emolab.config import EmolabConfig
-from emolab.contracts import EEGDataset
+from emolab.contracts import EEGDataset, LabelSpec, TaskType
 
-from ..exceptions import AdapterNotFoundError, AmbiguousAdapterError
+from ..exceptions import AdapterNotFoundError, AmbiguousAdapterError, MappingValidationError
 from ..payload import RawPayload
 
 
@@ -114,3 +117,118 @@ class AdapterRegistry:
                 context={"candidates": [c.adapter_id for c in candidates]},
             )
         return candidates[0]
+
+
+_UNIT_ALIASES = {
+    "uv": "uV",
+    "µv": "uV",
+    "microvolt": "uV",
+    "microvolts": "uV",
+    "mv": "mV",
+    "millivolt": "mV",
+    "millivolts": "mV",
+    "v": "V",
+    "volt": "V",
+    "volts": "V",
+}
+
+
+def canonical_unit(unit: str) -> str:
+    return _UNIT_ALIASES.get(unit.strip().lower(), unit.strip())
+
+
+def validate_unit_compatibility(mapping_unit: Optional[str], payload_units: object) -> None:
+    """Validate that explicit ``mapping.units`` does not conflict with known container/payload units."""
+    if not mapping_unit or not payload_units:
+        return
+    vals: tuple[str, ...]
+    if isinstance(payload_units, (tuple, list)):
+        vals = tuple(str(v) for v in payload_units if v)
+    else:
+        vals = (str(payload_units),)
+    if not vals:
+        return
+    m_norm = canonical_unit(mapping_unit)
+    for pv in vals:
+        if canonical_unit(pv) != m_norm:
+            raise MappingValidationError(
+                f"Declared mapping.units={mapping_unit!r} conflicts with payload unit {pv!r}",
+                context={"mapping_units": mapping_unit, "payload_units": list(vals)},
+            )
+
+
+def load_sidecar_json(payload: RawPayload, mapping: SemanticMapping) -> dict[str, object]:
+    """Load explicit ``mapping.sidecar_path`` or co-located ``<source>.json`` sidecar."""
+    if mapping.sidecar_path:
+        sp = Path(mapping.sidecar_path)
+        if not sp.exists():
+            raise MappingValidationError(f"Sidecar file not found: {sp}")
+        return json.loads(sp.read_text(encoding="utf-8"))
+    if payload.source_path:
+        auto_sc = Path(payload.source_path).with_suffix(".json")
+        if auto_sc.exists():
+            return json.loads(auto_sc.read_text(encoding="utf-8"))
+    return {}
+
+
+def normalize_label_token(val: object) -> str:
+    """Normalize bytes, float ``.0``, integer, and whitespace-padded label tokens."""
+    if isinstance(val, (bytes, bytearray, np.bytes_)):
+        return bytes(val).decode("utf-8", errors="replace").strip()
+    if isinstance(val, (float, np.floating)):
+        if np.isfinite(val) and float(val).is_integer():
+            return str(int(val))
+        return str(val).strip()
+    if isinstance(val, (int, np.integer)):
+        return str(int(val))
+    return str(val).strip()
+
+
+def resolve_labels(
+    raw_vals: list[object],
+    mapping: SemanticMapping,
+    *,
+    label_source: str,
+    target_name: str,
+) -> tuple[np.ndarray, Optional[LabelSpec]]:
+    """Resolve raw label values against ``mapping.label_mapping`` or integer class coding."""
+    if mapping.label_mapping:
+        norm_map = {normalize_label_token(k): int(v) for k, v in mapping.label_mapping.items()}
+        norm_vals = [normalize_label_token(v) for v in raw_vals]
+        unknown = sorted({t for t in norm_vals if t not in norm_map})
+        if unknown:
+            raise MappingValidationError(f"Unmapped label values in {label_source!r}: {unknown}")
+        labels_arr = np.array([norm_map[t] for t in norm_vals], dtype=np.int64)
+        c_names = mapping.class_names or tuple(
+            sorted(mapping.label_mapping.keys(), key=lambda k: mapping.label_mapping[k])
+        )
+        label_spec = LabelSpec(
+            target_name=target_name,
+            task_type=TaskType.BINARY_CLASSIFICATION if len(c_names) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
+            original_values=tuple(sorted(set(norm_vals))),
+            canonical_mapping=norm_map,
+            class_names=c_names,
+            class_ids=tuple(range(len(c_names))),
+            label_source=label_source,
+        )
+        return labels_arr, label_spec
+
+    # Numeric / integer-coded labels without explicit label_mapping
+    norm_tokens = [normalize_label_token(v) for v in raw_vals]
+    try:
+        int_vals = [int(t) for t in norm_tokens]
+        labels_arr = np.array(int_vals, dtype=np.int64)
+        uniq = sorted(set(int_vals))
+        c_names = mapping.class_names or tuple(f"class_{c}" for c in uniq)
+        label_spec = LabelSpec(
+            target_name=target_name,
+            task_type=TaskType.BINARY_CLASSIFICATION if len(uniq) == 2 else TaskType.MULTICLASS_CLASSIFICATION,
+            original_values=tuple(str(u) for u in uniq),
+            canonical_mapping={str(u): u for u in uniq},
+            class_names=c_names,
+            class_ids=tuple(uniq),
+            label_source=label_source,
+        )
+        return labels_arr, label_spec
+    except (TypeError, ValueError):
+        return np.asarray(norm_tokens), None

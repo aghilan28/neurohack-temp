@@ -175,15 +175,35 @@ class AdaptiveSplitSelector:
             splitter = GroupShuffleSplit(n_splits=n_splits, test_size=0.25, random_state=seed)
             raw_folds = list(splitter.split(X_dummy, y, groups_arr))
         elif pid == ProtocolID.P10_EXPLORATORY:
-            # Even in exploratory mode, keep parent_trial_keys together via GroupKFold if parent trials exist
-            if any(pt is not None for pt in grp.parent_trial_keys) and grp.n_unique_groups >= 2:
+            # Even in exploratory mode, keep parent_trial_keys together via StratifiedGroupKFold if parent trials exist
+            if any(pt is not None for pt in grp.parent_trial_keys):
+                if grp.n_unique_groups < 2:
+                    raise SplitEligibilityError(
+                        "Protocol P10 cannot split when all samples belong to a single parent trial"
+                    )
                 k = min(n_splits, grp.n_unique_groups)
-                raw_folds = list(GroupKFold(n_splits=k).split(X_dummy, y, groups_arr))
+                raw_folds = list(StratifiedGroupKFold(n_splits=k, shuffle=True, random_state=seed).split(X_dummy, y, groups_arr))
             else:
-                k = min(n_splits, n_obs)
+                _, cls_counts = np.unique(y, return_counts=True)
+                min_cls = int(cls_counts.min())
+                if min_cls < 2:
+                    raise SplitEligibilityError(
+                        f"Protocol P10 StratifiedKFold requires >= 2 samples in smallest class, found {min_cls}"
+                    )
+                k = min(n_splits, min_cls)
                 raw_folds = list(StratifiedKFold(n_splits=k, shuffle=True, random_state=seed).split(X_dummy, y))
         else:
             raise SplitEligibilityError(f"Unsupported protocol {pid.value}")
+
+        for fold_idx, (tr_idx, te_idx) in enumerate(raw_folds):
+            if len(tr_idx) == 0 or len(te_idx) == 0:
+                raise SplitEligibilityError(
+                    f"Protocol {pid.value} fold {fold_idx} produced an empty train or test split"
+                )
+            if np.unique(y[tr_idx]).size < 2:
+                raise SplitEligibilityError(
+                    f"Protocol {pid.value} fold {fold_idx} training split has < 2 classes"
+                )
 
         exp_id = experiment_id or short_id("exp", {"ds": dataset.identity.dataset_id, "proto": pid.value, "seed": seed})
         boundaries: list[SplitBoundary] = []

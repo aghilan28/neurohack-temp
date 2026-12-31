@@ -9,7 +9,18 @@ from typing import Any, Optional
 import numpy as np
 
 from emolab.config import EmolabConfig
-from emolab.contracts import DatasetIdentity, DatasetValidationResult, EEGDataset, ProvenanceRecord, RepresentationType, SampleRef
+from emolab.contracts import (
+    DatasetIdentity,
+    DatasetValidationResult,
+    EEGDataset,
+    Field,
+    FieldState,
+    ProvenanceRecord,
+    RepresentationType,
+    SampleRef,
+    WindowRef,
+)
+from emolab.tracking import full_sha256_bytes
 
 from .adapters import (
     AdapterRegistry,
@@ -21,6 +32,7 @@ from .detection import RepresentationConfidence, RepresentationDetectionResult, 
 from .discovery import DatasetDiscoveryResult, discover_dataset
 from .exceptions import AmbiguousRepresentationError, IngestionValidationError
 from .inspection import DatasetProfile, InspectionMode, inspect_dataset
+from .mapping import merge_semantic_mappings, semantic_mapping_from_config
 from .readers import ReaderRegistry, create_default_reader_registry
 
 
@@ -72,8 +84,40 @@ class IngestionService:
         target_file = disc.files[0].path if disc.is_single_file else disc.candidate_data_files[0].path
         reader, _ = self.readers.select_for_file(target_file)
         payload = reader.inspect(target_file)
-        adapter = self.adapters.select(payload, adapter_id=adapter_id)
-        return adapter.inspect_mapping(payload)
+        eff_adapter_id = adapter_id or (config.dataset.adapter_id if config else None)
+        adapter = self.adapters.select(payload, adapter_id=eff_adapter_id)
+        proposal = adapter.inspect_mapping(payload)
+        base_map = semantic_mapping_from_config(config) if config is not None else None
+        eff_map = merge_semantic_mappings(base_map, mapping)
+        resolved_fields = dict(proposal.field_mappings)
+        remaining_unresolved: list[str] = []
+        for uf in proposal.unresolved_fields:
+            if uf == "feature_columns" and eff_map.feature_columns:
+                resolved_fields["feature_columns"] = "config_or_mapping"
+            elif uf == "label_field" and eff_map.label_field:
+                resolved_fields["label_field"] = eff_map.label_field
+            elif uf == "labels" and (eff_map.label_field or eff_map.label_key or eff_map.label_mapping):
+                resolved_fields["labels"] = "config_or_mapping"
+            elif uf == "representation" and config is not None and config.dataset.representation is not None:
+                resolved_fields["representation"] = config.dataset.representation.value
+            elif uf == "sampling_frequency_hz" and eff_map.sampling_frequency_hz is not None:
+                resolved_fields["sampling_frequency_hz"] = str(eff_map.sampling_frequency_hz)
+            elif uf == "channel_labels" and eff_map.channel_labels:
+                resolved_fields["channel_labels"] = f"{len(eff_map.channel_labels)} channels"
+            else:
+                remaining_unresolved.append(uf)
+        return MappingProposal(
+            adapter_id=proposal.adapter_id,
+            proposed_representation=(
+                config.dataset.representation.value
+                if config is not None and config.dataset.representation is not None
+                else proposal.proposed_representation
+            ),
+            field_mappings=resolved_fields,
+            unresolved_fields=tuple(remaining_unresolved),
+            requires_confirmation=bool(remaining_unresolved),
+            notes=proposal.notes,
+        )
 
     def ingest(
         self,
@@ -84,6 +128,7 @@ class IngestionService:
         reader_id: Optional[str] = None,
         adapter_id: Optional[str] = None,
         reader_options: Optional[dict[str, Any]] = None,
+        require_labels: Optional[bool] = None,
     ) -> IngestionResult:
         """Discover, read, detect representation, adapt, and validate into ``EEGDataset``."""
         disc = discover_dataset(source)
@@ -91,7 +136,10 @@ class IngestionService:
         if not candidates:
             raise IngestionValidationError(f"No readable candidate data files found under {source}")
 
-        effective_mapping = mapping or SemanticMapping()
+        base_mapping = semantic_mapping_from_config(config) if config is not None else None
+        effective_mapping = merge_semantic_mappings(base_mapping, mapping)
+        if require_labels is not None:
+            effective_mapping = effective_mapping.model_copy(update={"require_labels": require_labels})
         eff_adapter_id = adapter_id or (config.dataset.adapter_id if config else None)
         declared_rep = config.dataset.representation if config else None
         opts = dict(reader_options or {})
@@ -124,7 +172,7 @@ class IngestionService:
             ds_one = adp.adapt(pld, effective_mapping, config=config)
             return ds_one, prof, rdr.reader_id, adp.adapter_id, rdet
 
-        if len(candidates) == 1:
+        if disc.is_single_file:
             target_file = candidates[0].path
             dataset, profile, rdr_id, adp_id, rep_det = _ingest_one(target_file)
             extra_meta: dict[str, Any] = {}
@@ -145,12 +193,30 @@ class IngestionService:
                         session_id=s.session_id,
                         trial_id=s.trial_id,
                         stimulus_id=s.stimulus_id,
-                        window_id=s.window_id,
+                        window_id=(
+                            Field(
+                                state=s.window_id.state,
+                                value=f"{prefix}{s.window_id.value}",
+                                source=s.window_id.source,
+                                reason=s.window_id.reason,
+                            )
+                            if s.window_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.window_id.value is not None
+                            else s.window_id
+                        ),
                         group_id=s.group_id,
                     )
                     for s in ds_i.samples
                 )
-                datasets.append(replace(ds_i, samples=prefixed_samples))
+                prefixed_windows = tuple(
+                    WindowRef(
+                        window_id=f"{prefix}{w.window_id}",
+                        parent_recording_id=w.parent_recording_id,
+                        start_sample=w.start_sample,
+                        end_sample=w.end_sample,
+                    )
+                    for w in ds_i.windows
+                )
+                datasets.append(replace(ds_i, samples=prefixed_samples, windows=prefixed_windows))
                 file_provs.append({"path": cand.path, "sha256": ds_i.provenance.source_sha256 if ds_i.provenance else None})
 
             ref = datasets[0]
@@ -205,7 +271,16 @@ class IngestionService:
                             session_id=s.session_id,
                             trial_id=s.trial_id,
                             stimulus_id=s.stimulus_id,
-                            window_id=s.window_id,
+                            window_id=(
+                                Field(
+                                    state=s.window_id.state,
+                                    value=f"{prefix}{s.window_id.value}",
+                                    source=s.window_id.source,
+                                    reason=s.window_id.reason,
+                                )
+                                if s.window_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.window_id.value is not None
+                                else s.window_id
+                            ),
                             group_id=s.group_id,
                         )
                         for s in w_ds.samples
@@ -225,6 +300,17 @@ class IngestionService:
             merged_labels = np.concatenate([d.labels for d in datasets], axis=0) if ref.labels is not None else None
             merged_samples = tuple(s for d in datasets for s in d.samples)
             ds_id = config.dataset.dataset_id if config and config.dataset.dataset_id != "unspecified" else Path(source).name
+            merged_sha = full_sha256_bytes(
+                "|".join(str(p.get("sha256") or p["path"]) for p in file_provs).encode("utf-8")
+            )
+            dir_provenance = ProvenanceRecord(
+                source_id=Path(source).name,
+                source_path=str(source),
+                source_sha256=merged_sha,
+                component="ingestion_directory_merge",
+                transformation_history=("directory_merge",),
+                parameters={"file_count": len(file_provs)},
+            )
             dataset = EEGDataset(
                 identity=DatasetIdentity(dataset_id=ds_id, dataset_version="dir_merged", logical_name=Path(source).name),
                 representation_type=ref.representation_type,
@@ -238,8 +324,8 @@ class IngestionService:
                 labels=merged_labels,
                 label_spec=ref.label_spec,
                 preprocessing_state=ref.preprocessing_state,
-                provenance=ref.provenance,
-                metadata={"directory_files": file_provs},
+                provenance=dir_provenance,
+                metadata={"directory_files": file_provs, "source_files": [c.path for c in candidates]},
             )
             extra_meta = {"directory_files": file_provs}
 

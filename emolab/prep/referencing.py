@@ -39,18 +39,31 @@ def apply_reference(
     norm_scheme = scheme.strip().lower()
 
     if norm_scheme == "average":
-        try:
+        eeg_idx = [ch.index for ch in channels if ch.channel_type.strip().lower() == "eeg"] if channels else []
+        non_eeg_idx = [ch.index for ch in channels if ch.channel_type.strip().lower() != "eeg"] if channels else []
+        if channels and non_eeg_idx:
+            if not eeg_idx:
+                raise ReferencingError("Cannot apply common average reference: no EEG channels declared")
+            out = arr.copy()
             if rep == RepresentationType.CONTINUOUS_EEG:
-                out, _ = eng.reference(arr, method="average")
+                mean_eeg = np.mean(out[eeg_idx, :], axis=0, keepdims=True)
+                out[eeg_idx, :] = out[eeg_idx, :] - mean_eeg
             else:
-                out = np.stack([eng.reference(arr[i], method="average")[0] for i in range(arr.shape[0])], axis=0)
-        except FilteringError as exc:
-            raise ReferencingError(str(exc)) from exc
+                mean_eeg = np.mean(out[:, eeg_idx, :], axis=1, keepdims=True)
+                out[:, eeg_idx, :] = out[:, eeg_idx, :] - mean_eeg
+        else:
+            try:
+                if rep == RepresentationType.CONTINUOUS_EEG:
+                    out, _ = eng.reference(arr, method="average")
+                else:
+                    out = np.stack([eng.reference(arr[i], method="average")[0] for i in range(arr.shape[0])], axis=0)
+            except FilteringError as exc:
+                raise ReferencingError(str(exc)) from exc
         return ReferenceResult(
             data=out,
             scheme="average",
             reference_channels=(),
-            params={"scheme": "average"},
+            params={"scheme": "average", "eeg_channels_only": bool(channels and non_eeg_idx)},
         )
 
     if norm_scheme in {"linked_mastoids", "channels"}:
