@@ -203,9 +203,78 @@ def test_max_train_seconds_enforced_for_logreg():
             X=X,
             y=y,
             fold_ctx=ctx,
-            cfg=FoldTrainingConfig(model_id="L1_LOGREG", max_train_seconds=1e-9),
+            cfg=FoldTrainingConfig(model_id="L1_LOGREG", max_train_seconds=1e-9, strict_budget=True),
             representation="tabular",
         )
+
+
+def test_time_budget_exceeded_flag_is_reachable():
+    rng = np.random.default_rng(2)
+    X = rng.standard_normal((12, 4))
+    y = np.array([0, 1] * 6)
+    b = SplitBoundary(
+        experiment_id="e",
+        protocol_id="P01",
+        fold_id=0,
+        train_indices=tuple(range(8)),
+        test_indices=tuple(range(8, 12)),
+        train_sample_ids=tuple(f"s{i}" for i in range(8)),
+        test_sample_ids=tuple(f"s{i}" for i in range(8, 12)),
+        enforced_disjoint_keys=("subject_id",),
+    )
+    ctx = FoldContext(b, ledger=FitLedger())
+    res = FoldTrainingPipeline().fit_predict(
+        X=X,
+        y=y,
+        fold_ctx=ctx,
+        cfg=FoldTrainingConfig(model_id="L1_LOGREG", max_train_seconds=1e-9, strict_budget=False),
+        representation="tabular",
+    )
+    assert res.time_budget_exceeded is True
+
+
+def test_budget_exceeded_records_fold_and_run_survives(tmp_path: Path):
+    _, prof_p, cfg_p = _write_tabular_fixture(tmp_path)
+    cfg = yaml.safe_load(cfg_p.read_text(encoding="utf-8"))
+    cfg["model"]["max_train_seconds"] = 1e-6
+    cfg_p.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    rc = main(["run", str(cfg_p), "--run-id", "budget_survive", "--profile", str(prof_p)])
+    assert rc == 0
+    manifest = json.loads((tmp_path / "runs" / "budget_survive" / "manifest.json").read_text(encoding="utf-8"))
+    assert "budget_failures" in manifest
+    assert len(manifest["budget_failures"]) >= 1
+    assert manifest["budget_failures"][0]["aborted"] is False
+
+
+def test_strict_budget_flag_aborts(tmp_path: Path):
+    _, prof_p, cfg_p = _write_tabular_fixture(tmp_path)
+    cfg = yaml.safe_load(cfg_p.read_text(encoding="utf-8"))
+    cfg["model"]["max_train_seconds"] = 1e-6
+    cfg_p.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    rc = main(["run", str(cfg_p), "--run-id", "budget_abort", "--profile", str(prof_p), "--strict-budget"])
+    assert rc == 2
+    assert not (tmp_path / "runs" / "budget_abort" / "manifest.json").exists()
+
+
+def test_metadata_join_values_reach_samples(tmp_path: Path):
+    root = tmp_path / "ds_join_vals"
+    root.mkdir()
+    (root / "features.csv").write_text("subject_id,f1,f2,label\nS1,1,2,0\nS2,3,4,1\n", encoding="utf-8")
+    (root / "meta.csv").write_text("subject_id,age,sex\nS1,22,M\nS2,31,F\n", encoding="utf-8")
+    prof = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "draft": False,
+        "confirmed_by_user": True,
+        "dataset": {"dataset_id": "join_vals_ds"},
+        "structure": {"representation": "pre_extracted_features"},
+        "files": {"signal_patterns": ("features.csv",)},
+        "identities": {"subject_source": "subject_id"},
+        "labels": {"field_or_column": "label"},
+        "metadata": {"metadata_files": ("meta.csv",), "join_keys": ("subject_id",)},
+    })
+    res = AdaptabilityPipeline().ingest(root, profile=prof)
+    sm = res.normalization.dataset.metadata["sample_metadata"]
+    assert sm and all("age" in v and "sex" in v for v in sm.values())
 
 
 def test_metadata_join_executes_in_pipeline(tmp_path: Path):
@@ -288,3 +357,196 @@ def test_run_reaches_L6_on_clean_dataset(tmp_path: Path):
     ev = json.loads((Path(r["run_dir"]) / "validation_evidence.json").read_text(encoding="utf-8"))
     assert ev["level_achieved"] == DatasetValidationLevel.L6_SCIENTIFIC_EVALUATION.value
     assert set(ev["passed_levels"]) == {"L1", "L2", "L3", "L4", "L5", "L6"}
+
+
+def test_all_profile_fields_have_effect():
+    """BLK-05: no profile field may be declarable-but-inert."""
+    import inspect
+    import re
+    from emolab.ingest import profile as prof
+
+    allow = {
+        "schema_version", "dataset_id", "name", "version", "description",
+        "draft", "confirmed_by_user", "evidence", "notes", "source",
+    }
+    declared = set()
+    for _, obj in vars(prof).items():
+        if (
+            inspect.isclass(obj)
+            and issubclass(obj, prof._StrictProfileModel)
+            and obj is not prof._StrictProfileModel
+        ):
+            declared |= set(getattr(obj, "model_fields", {}))
+    hay = "".join(
+        p.read_text(encoding="utf-8")
+        for p in Path("emolab").rglob("*.py")
+        if p.name != "profile.py"
+    )
+    inert = [f for f in sorted(declared - allow) if not re.search(rf"\.{re.escape(f)}\b", hay)]
+    assert not inert, f"Profile fields declared but never consumed: {inert}"
+
+
+def test_adapter_selected_by_role_not_extension(tmp_path: Path):
+    """BLK-07: AdapterRegistry.select honors explicit FileRole when multiple adapters match."""
+    from emolab.ingest.adapters.base import AdapterRegistry, BaseDatasetAdapter
+    from emolab.ingest.payload import RawPayload
+
+    class _FakeTabAdapter(BaseDatasetAdapter):
+        adapter_id = "fake_tabular"
+        def can_adapt(self, payload): return True
+        def inspect_mapping(self, payload): raise NotImplementedError
+        def adapt(self, payload, mapping, *, config=None): raise NotImplementedError
+
+    class _FakeEegAdapter(BaseDatasetAdapter):
+        adapter_id = "fake_eeg"
+        def can_adapt(self, payload): return True
+        def inspect_mapping(self, payload): raise NotImplementedError
+        def adapt(self, payload, mapping, *, config=None): raise NotImplementedError
+
+    reg = AdapterRegistry()
+    reg.register(_FakeTabAdapter())
+    reg.register(_FakeEegAdapter())
+    pld = RawPayload(source_path=str(tmp_path / "x.dat"), physical_format="DAT", reader_id="r")
+    assert reg.select(pld, role=FileRole.PRE_EXTRACTED_FEATURES).adapter_id == "fake_tabular"
+    assert reg.select(pld, role=FileRole.RAW_EEG).adapter_id == "fake_eeg"
+
+
+def test_sidecar_labels_used_when_present(tmp_path: Path):
+    """BLK-07: declared sidecar/label files are parsed and attached to dataset metadata."""
+    root = tmp_path / "ds_sc"
+    root.mkdir()
+    (root / "features.csv").write_text("subject_id,f1,f2,label\nS1,1,2,0\nS2,3,4,1\n", encoding="utf-8")
+    (root / "labels_sidecar.json").write_text(json.dumps({"S1": "calm", "S2": "excited"}), encoding="utf-8")
+    prof = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "draft": False,
+        "confirmed_by_user": True,
+        "dataset": {"dataset_id": "sc_ds"},
+        "structure": {"representation": "pre_extracted_features"},
+        "files": {"signal_patterns": ("features.csv",), "sidecar_patterns": ("labels_sidecar.json",)},
+        "identities": {"subject_source": "subject_id"},
+        "labels": {"field_or_column": "label"},
+    })
+    res = AdaptabilityPipeline().ingest(root, profile=prof)
+    sc = res.normalization.dataset.metadata["sidecar_labels"]
+    assert sc["labels_sidecar.json"] == {"S1": "calm", "S2": "excited"}
+
+
+def test_declared_sidecar_unparseable_raises(tmp_path: Path):
+    """BLK-07: unparseable declared sidecar must fail closed."""
+    from emolab.ingest.exceptions import MappingValidationError
+
+    root = tmp_path / "ds_sc_bad"
+    root.mkdir()
+    (root / "features.csv").write_text("subject_id,f1,f2,label\nS1,1,2,0\nS2,3,4,1\n", encoding="utf-8")
+    (root / "labels_sidecar.json").write_text("{corrupt json", encoding="utf-8")
+    prof = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "draft": False,
+        "confirmed_by_user": True,
+        "dataset": {"dataset_id": "sc_bad_ds"},
+        "structure": {"representation": "pre_extracted_features"},
+        "files": {"signal_patterns": ("features.csv",), "sidecar_patterns": ("labels_sidecar.json",)},
+        "identities": {"subject_source": "subject_id"},
+        "labels": {"field_or_column": "label"},
+    })
+    with pytest.raises(MappingValidationError, match="could not be parsed"):
+        AdaptabilityPipeline().ingest(root, profile=prof)
+
+
+def test_known_limitations_documents_budget():
+    """BLK-19: KNOWN_LIMITATIONS.md documents max_train_seconds behavior for blocking fit()."""
+    txt = Path("KNOWN_LIMITATIONS.md").read_text(encoding="utf-8")
+    assert "max_train_seconds" in txt
+    assert "fit()" in txt
+
+
+def test_ratings_read_from_file_not_injected(tmp_path: Path):
+    """BLK-10: continuous ratings are read from a real NPZ on disk with zero raw_metadata injection."""
+    from emolab.ingest import IngestionService, SemanticMapping, TargetTransformSpec
+
+    rng = np.random.default_rng(9)
+    p = tmp_path / "sub-01_ratings.npz"
+    expected_val = np.array([2.5, 4.0, 6.5, 8.0])
+    np.savez(p, X=rng.normal(size=(4, 2, 32)), valence=expected_val)
+    prof = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "draft": False,
+        "confirmed_by_user": True,
+        "dataset": {"dataset_id": "ratings_file_ds", "version": "1.0"},
+        "structure": {"representation": "epoched_eeg"},
+        "sampling": {"sfreq_hz": 128.0, "units": "uV"},
+        "channels": {"names": ("C3", "C4")},
+        "identities": {"filename_regex": r"(sub-\d+)"},
+        "labels": {"label_type": "continuous_rating", "rating_dimensions": ("valence",)},
+    })
+    res = IngestionService().ingest_with_profile(
+        p,
+        profile=prof,
+        mapping=SemanticMapping(array_key="X", require_labels=True),
+        target_transform=TargetTransformSpec(source_dimension="valence", threshold=5.0),
+    )
+    ds = res.normalization.dataset
+    assert np.array_equal(ds.metadata["continuous_ratings"]["valence"], expected_val)
+    assert ds.labels.tolist() == [0, 0, 1, 1]
+
+
+def test_event_extraction_failure_is_recorded_not_swallowed(tmp_path: Path, monkeypatch):
+    """BLK-18: event extraction errors are recorded in metadata rather than silently swallowed."""
+    mat_p = tmp_path / "ev_err.mat"
+    savemat(mat_p, {"eeg": {"trial1": np.ones((2, 16)), "markers": np.array([1, 2])}})
+    prof = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "draft": False,
+        "confirmed_by_user": True,
+        "signals": {"nested_field_path": "eeg"},
+        "axes": {"order": ("channels", "time")},
+        "sampling": {"sfreq_hz": 128.0, "units": "uV"},
+    })
+    disc = discover_dataset(mat_p)
+    interp_eng = UniversalDatasetInterpreter()
+    orig_resolve = interp_eng.mat_interpreter.resolve_path
+
+    def bad_event_resolve(*args, **kwargs):
+        d = orig_resolve(*args, **kwargs)
+        d["markers"] = np.array([1, 2])
+        class _BadArr(np.ndarray):
+            def reshape(self, *a, **kw):
+                raise ValueError("corrupt marker array")
+        d["markers"] = d["markers"].view(_BadArr)
+        return d
+
+    monkeypatch.setattr(interp_eng.mat_interpreter, "resolve_path", bad_event_resolve)
+    res = interp_eng.interpret(disc, profile=prof)
+    errs = res.payloads[0].raw_metadata.get("event_extraction_errors")
+    assert errs and any("corrupt marker array" in e for e in errs)
+
+
+def test_mat_parsed_once(tmp_path: Path, monkeypatch):
+    """BLK-18: MAT file is parsed only once when extracting trials and events."""
+    import emolab.ingest.mat_interpreter as mat_mod
+
+    mat_p = tmp_path / "once.mat"
+    savemat(mat_p, {"eeg": {"trial1": np.ones((2, 16)), "markers": np.array([1, 2])}})
+    prof = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "draft": False,
+        "confirmed_by_user": True,
+        "signals": {"nested_field_path": "eeg"},
+        "axes": {"order": ("channels", "time")},
+        "sampling": {"sfreq_hz": 128.0, "units": "uV"},
+    })
+    calls = 0
+    orig_loadmat = mat_mod.loadmat
+
+    def counting_loadmat(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_loadmat(*args, **kwargs)
+
+    monkeypatch.setattr(mat_mod, "loadmat", counting_loadmat)
+    disc = discover_dataset(mat_p)
+    interp = UniversalDatasetInterpreter().interpret(disc, profile=prof)
+    assert calls == 1
+    assert interp.payloads[0].raw_metadata.get("events", {}).get("markers") == [1, 2]
+

@@ -460,11 +460,42 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                     f for f in candidates
                     if any(fnmatch.fnmatch(f.relative_path, pat) for pat in profile.files.signal_patterns)
                 ]
+            if profile and profile.files.auxiliary_patterns:
+                candidates = [
+                    f for f in candidates
+                    if not any(fnmatch.fnmatch(f.relative_path, pat) for pat in profile.files.auxiliary_patterns)
+                ]
         if not candidates:
             raise InterpretationError(f"No candidate data files found under {discovery.root_path}")
 
-        nested_path = profile.signals.nested_field_path if profile and profile.signals.nested_field_path else None
+        nested_path = (
+            (profile.signals.nested_field_path or profile.signals.data_path)
+            if profile
+            else None
+        )
+        eff_adapter_id = profile.signals.adapter_id if profile else None
+        if eff_adapter_id:
+            from .adapters import create_default_adapter_registry
+
+            create_default_adapter_registry().get(eff_adapter_id)
         declared_axes = profile.axes.order if profile and profile.axes.order else None
+        if not declared_axes and profile and profile.trials.trial_dimension:
+            declared_axes = (profile.trials.trial_dimension, "channels", "time")
+        force_var_len = bool(profile.trials.variable_length) if profile and profile.trials.variable_length is not None else None
+        _missing_policy = profile.labels.missing_policy if profile else "error"
+        _role_overrides: dict[str, list[str]] = {}
+        if profile:
+            for r_attr, r_files in (
+                ("metadata", profile.files.metadata_patterns),
+                ("labels", profile.files.label_patterns),
+                ("events", profile.files.event_patterns),
+                ("sidecars", profile.files.sidecar_patterns),
+            ):
+                if r_files:
+                    _role_overrides[r_attr] = [
+                        f.relative_path for f in discovery.files
+                        if any(fnmatch.fnmatch(f.relative_path, pat) for pat in r_files)
+                    ]
         rep_str = profile.structure.representation if profile else None
         rep_enum = RepresentationType(rep_str) if rep_str else None
         sf_val = profile.sampling.sfreq_hz if profile else (config.signal.sfreq_hz if config else None)
@@ -503,30 +534,20 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                             f"Invalid extracted trials in {entry.relative_path}: {list(report.errors)}",
                             context={"file": entry.relative_path, "errors": list(report.errors)},
                         )
-                    # Extract optional MATLAB event/marker/stim/trig metadata into ExtractedTrial.event_info
+                    # BLK-18: extract MATLAB event/marker/stim/trig metadata from already-parsed container
+                    # without a second scipy.io.loadmat pass or broad except Exception: pass.
                     extracted_events: dict[str, Any] = {}
+                    event_errors: list[str] = []
                     if isinstance(extracted, dict):
                         for ek, ev in extracted.items():
                             if any(tok in ek.lower() for tok in ("stim", "event", "marker", "trig")):
-                                if isinstance(ev, np.ndarray):
-                                    extracted_events[ek] = ev.reshape(-1).tolist() if ev.size <= 256 else ev.shape
-                                else:
-                                    extracted_events[ek] = ev
-                    if not extracted_events and entry.extension == ".mat":
-                        try:
-                            from scipy.io import loadmat as _loadmat
-
-                            _raw_m = _loadmat(entry.path, squeeze_me=True, struct_as_record=False)
-                            for ek, ev in _raw_m.items():
-                                if ek.startswith("__"):
-                                    continue
-                                if any(tok in ek.lower() for tok in ("stim", "event", "marker", "trig")):
+                                try:
                                     if isinstance(ev, np.ndarray):
-                                        extracted_events[ek] = ev.tolist() if ev.size <= 256 else ev.shape
+                                        extracted_events[ek] = ev.reshape(-1).tolist() if ev.size <= 256 else list(ev.shape)
                                     else:
                                         extracted_events[ek] = ev
-                        except Exception:
-                            pass
+                                except (ValueError, KeyError, NotImplementedError) as exc:
+                                    event_errors.append(f"{ek}: {exc}")
                     if extracted_events:
                         from dataclasses import replace as _dc_replace_ev
 
@@ -538,7 +559,8 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                         )
                     trial_collections[entry.relative_path] = tc
                     notes.append(f"{entry.relative_path}: extracted {len(tc.trials)} trials (variable_length={tc.has_variable_lengths})")
-                    if not tc.has_variable_lengths and len(set(tc.channel_counts)) == 1:
+                    is_var = tc.has_variable_lengths if force_var_len is None else (tc.has_variable_lengths or force_var_len)
+                    if not is_var and len(set(tc.channel_counts)) == 1:
                         mat_data = np.stack([t.data for t in tc.trials], axis=0)
                         mat_axes: tuple[str, ...] = ("trials", "channels", "time")
                         rep_enum = RepresentationType.EPOCHED_EEG
@@ -568,10 +590,11 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                             epoch_info={"n_trials": len(tc.trials), "sample_lengths": tc.sample_lengths},
                             raw_metadata={
                                 "nested_field_path": nested_path,
-                                "variable_length": tc.has_variable_lengths,
+                                "variable_length": is_var,
                                 "trial_boundaries": trial_bounds,
                                 "trial_ids": tuple(t.trial_id for t in tc.trials),
-                                **({"event_info": extracted_events} if extracted_events else {}),
+                                **({"event_info": extracted_events, "events": extracted_events} if extracted_events else {}),
+                                **({"event_extraction_errors": event_errors} if event_errors else {}),
                             },
                             provenance=prov,
                         )
@@ -716,6 +739,11 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
             payloads=tuple(payloads),
             proposed_representation=rep_enum,
             structural_notes=tuple(notes),
-            metadata={"trial_collections": trial_collections},
+            metadata={
+                "trial_collections": trial_collections,
+                "role_overrides": _role_overrides,
+                "missing_label_policy": _missing_policy,
+                "organization": profile.structure.organization if profile else None,
+            },
             provenance=prov,
         )

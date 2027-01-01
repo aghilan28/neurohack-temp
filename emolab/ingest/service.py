@@ -219,7 +219,11 @@ class IngestionService:
         if effective_mapping.array_key and "array_key" not in opts and not has_extra_keys:
             opts["array_key"] = effective_mapping.array_key
 
-        def _ingest_one(fpath: str) -> tuple[EEGDataset, DatasetProfile, str, str, RepresentationDetectionResult]:
+        def _ingest_one(
+            fpath: str,
+            *,
+            role: Any = None,
+        ) -> tuple[EEGDataset, DatasetProfile, str, str, RepresentationDetectionResult]:
             prof = inspect_dataset(fpath, mode=InspectionMode.STRUCTURAL, registry=self.readers)
             rdr, _ = self.readers.select_for_file(fpath, reader_id=reader_id)
             pld = rdr.read(fpath, options=opts)
@@ -233,13 +237,13 @@ class IngestionService:
                     f"Cannot ingest {fpath}: {rdet.reason}",
                     context={"path": fpath, "candidates": [c.value for c in rdet.candidates]},
                 )
-            adp = self.adapters.select(pld, adapter_id=eff_adapter_id)
+            adp = self.adapters.select(pld, adapter_id=eff_adapter_id, role=role)
             ds_one = adp.adapt(pld, effective_mapping, config=config)
             return ds_one, prof, rdr.reader_id, adp.adapter_id, rdet
 
         if disc.is_single_file:
             target_file = candidates[0].path
-            dataset, profile, rdr_id, adp_id, rep_det = _ingest_one(target_file)
+            dataset, profile, rdr_id, adp_id, rep_det = _ingest_one(target_file, role=candidates[0].role)
             extra_meta: dict[str, Any] = {}
         else:
             datasets: list[EEGDataset] = []
@@ -247,7 +251,7 @@ class IngestionService:
             profile = inspect_dataset(candidates[0].path, mode=InspectionMode.STRUCTURAL, registry=self.readers)
             rdr_id, adp_id, rep_det = "", "", None
             for f_idx, cand in enumerate(candidates):
-                ds_i, _, r_i, a_i, rd_i = _ingest_one(cand.path)
+                ds_i, _, r_i, a_i, rd_i = _ingest_one(cand.path, role=cand.role)
                 if not rdr_id:
                     rdr_id, adp_id, rep_det = r_i, a_i, rd_i
                 prefix = f"f{f_idx}_{Path(cand.path).stem}::"

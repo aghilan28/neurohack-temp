@@ -28,6 +28,8 @@ from emolab.models import (
     ModelArtifactMetadata,
     ModelCompatibilityError,
     ModelEligibilityStatus,
+    TrainingBudgetExceeded,
+    TrainingError,
     create_default_model_registry,
     evaluate_model_eligibility,
     load_model_artifact,
@@ -96,6 +98,7 @@ class NeuroVisionPipeline:
         selection: str = "fixed",
         selection_metric: str = "balanced_accuracy",
         validation_evidence: Optional[Any] = None,
+        strict_budget: bool = False,
     ) -> RunResult:
         """Execute the full NeuroVision pipeline into an immutable ``runs/<run_id>/`` directory."""
         if selection not in {"fixed", "nested"}:
@@ -201,6 +204,7 @@ class NeuroVisionPipeline:
         ledger = FitLedger()
         fold_records: list[FoldEvaluationRecord] = []
         nested_selections: list[dict[str, Any]] = []
+        budget_failures: list[dict[str, Any]] = []
         last_res = None
 
         all_groups = np.array([
@@ -257,21 +261,34 @@ class NeuroVisionPipeline:
                 )
                 fold_model_id = sel_res.selected_model_id
                 nested_selections.append(sel_res.model_dump(mode="json"))
-            f_res = self.train_pipe.fit_predict(
-                X=X_model,
-                y=y_model,
-                fold_ctx=ctx,
-                cfg=FoldTrainingConfig(
-                    model_id=fold_model_id,
-                    model_params=config.model.params if fold_model_id == model_id else {},
-                    device=config.model.device,
-                    seed=config.evaluation.seed,
-                    max_train_seconds=config.model.max_train_seconds,
-                    checkpoint_dir=str(run_dir / "models" / "checkpoints") if req_rep == "tensor" else None,
-                ),
-                representation=req_rep,
-                groups=all_groups,
-            )
+            try:
+                f_res = self.train_pipe.fit_predict(
+                    X=X_model,
+                    y=y_model,
+                    fold_ctx=ctx,
+                    cfg=FoldTrainingConfig(
+                        model_id=fold_model_id,
+                        model_params=config.model.params if fold_model_id == model_id else {},
+                        device=config.model.device,
+                        seed=config.evaluation.seed,
+                        max_train_seconds=config.model.max_train_seconds,
+                        strict_budget=strict_budget,
+                        checkpoint_dir=str(run_dir / "models" / "checkpoints") if req_rep == "tensor" else None,
+                    ),
+                    representation=req_rep,
+                    groups=all_groups,
+                )
+            except TrainingBudgetExceeded as exc:
+                budget_failures.append({"fold_id": b.fold_id, "aborted": True, **(exc.context or {})})
+                continue
+            if getattr(f_res, "time_budget_exceeded", False):
+                budget_failures.append({
+                    "fold_id": b.fold_id,
+                    "model_id": f_res.model_id,
+                    "training_seconds": f_res.training_seconds,
+                    "max_train_seconds": config.model.max_train_seconds,
+                    "aborted": False,
+                })
             last_res = f_res
             gids_list: list[str] = []
             for idx in f_res.test_indices:
@@ -310,6 +327,12 @@ class NeuroVisionPipeline:
                 y_pred=f_res.y_pred,
                 y_proba=f_res.y_proba,
             ))
+
+        if budget_failures and not fold_records:
+            raise TrainingError(
+                "All folds exceeded max_train_seconds; raise the budget or run without --strict-budget",
+                context={"budget_failures": budget_failures},
+            )
 
         # 4. Statistical Evaluation, Interpretation, Persistence & Reporting (Phase 9)
         bundle = ModelEvaluationBundle(
@@ -490,6 +513,8 @@ class NeuroVisionPipeline:
                 "candidates": list(sel_candidates),
                 "folds": nested_selections,
             }
+        if budget_failures:
+            extra_manifest["budget_failures"] = budget_failures
         report_art = self.report_gen.write_run_reports(
             run_dir,
             summary,

@@ -30,6 +30,7 @@ class FoldTrainingConfig(BaseModel):
     device: str = "cpu"
     seed: int = 42
     max_train_seconds: Optional[float] = None
+    strict_budget: bool = False
     checkpoint_dir: Optional[str] = None
 
 
@@ -141,7 +142,7 @@ class FoldTrainingPipeline:
         )
         elapsed = time.perf_counter() - t0
         exceeded = bool(cfg.max_train_seconds is not None and elapsed > cfg.max_train_seconds)
-        if exceeded:
+        if exceeded and getattr(cfg, "strict_budget", False):
             raise TrainingBudgetExceeded(
                 f"Training for model {cfg.model_id!r} exceeded max_train_seconds={cfg.max_train_seconds}s "
                 f"(elapsed={elapsed:.3f}s)",

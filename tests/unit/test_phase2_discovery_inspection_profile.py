@@ -219,11 +219,40 @@ def test_discovery_runs_once_per_ingest(tmp_path: Path, monkeypatch):
     assert calls == 1
 
 
-def test_log_level_applied():
+def test_log_level_applied(tmp_path: Path):
+    """BLK-24: project.log_level in the config YAML must reach the logger via the CLI path."""
     import logging
 
-    from emolab.config import configure_logging, get_settings
+    from emolab.cli.commands import main
 
-    level = get_settings().log_level
-    logger = configure_logging(level)
-    assert logger.level == getattr(logging, level.upper())
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(
+        "project:\n"
+        "  name: t\n"
+        "  track: BioGen\n"
+        f"  runs_dir: {tmp_path / 'runs'}\n"
+        "  log_level: DEBUG\n"
+        "dataset:\n"
+        "  path: examples/sample_features.csv\n"
+        "  dataset_id: d\n"
+        "  representation: pre_extracted_features\n"
+        "metadata:\n"
+        "  subject_field: subject\n"
+        "  feature_columns: [f1, f2, f3]\n"
+        "labels:\n"
+        "  target_field: label\n"
+        "  task_type: binary_classification\n"
+        "evaluation:\n"
+        "  protocol_id: P01\n"
+        "  seed: 42\n"
+        "model:\n"
+        "  model_id: L1_LOGREG\n",
+        encoding="utf-8",
+    )
+    main(["validate", str(cfg)])
+    assert logging.getLogger("emolab").level == logging.DEBUG
+
+    cfg2 = tmp_path / "cfg2.yaml"
+    cfg2.write_text(cfg.read_text(encoding="utf-8").replace("log_level: DEBUG", "log_level: INFO"), encoding="utf-8")
+    main(["validate", str(cfg2)])
+    assert logging.getLogger("emolab").level == logging.INFO

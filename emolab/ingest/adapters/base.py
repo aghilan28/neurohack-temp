@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict
@@ -102,7 +102,13 @@ class AdapterRegistry:
     def list_adapters(self) -> tuple[str, ...]:
         return tuple(sorted(self._adapters.keys()))
 
-    def select(self, payload: RawPayload, *, adapter_id: Optional[str] = None) -> BaseDatasetAdapter:
+    def select(
+        self,
+        payload: RawPayload,
+        *,
+        adapter_id: Optional[str] = None,
+        role: Optional[Any] = None,
+    ) -> BaseDatasetAdapter:
         if adapter_id is not None:
             return self.get(adapter_id)
         candidates = [a for a in self._adapters.values() if a.can_adapt(payload)]
@@ -111,6 +117,18 @@ class AdapterRegistry:
                 f"No registered adapter can adapt format {payload.physical_format!r}",
                 context={"path": payload.source_path, "format": payload.physical_format},
             )
+        if role is not None and len(candidates) > 1:
+            role_val = role.value if hasattr(role, "value") else str(role)
+            if role_val == "pre_extracted_features":
+                preferred = [a for a in candidates if "tabular" in a.adapter_id or "feature" in a.adapter_id]
+            elif role_val in {"raw_eeg", "preprocessed_eeg"}:
+                preferred = [a for a in candidates if "eeg" in a.adapter_id or "signal" in a.adapter_id or "foundation" in a.adapter_id]
+            else:
+                preferred = []
+            if len(preferred) == 1:
+                return preferred[0]
+            if preferred:
+                candidates = preferred
         if len(candidates) > 1:
             raise AmbiguousAdapterError(
                 f"Multiple adapters {[c.adapter_id for c in candidates]} claim {payload.source_path}; specify adapter_id",

@@ -63,6 +63,7 @@ def cmd_run(
     profile_path: Optional[str | Path] = None,
     selection: str = "fixed",
     selection_metric: str = "balanced_accuracy",
+    strict_budget: bool = False,
 ) -> dict:
     cfg = load_config(config_path, require_dataset_path=True)
     mapping = _mapping_from_config(cfg)
@@ -80,6 +81,7 @@ def cmd_run(
             selection=selection,
             selection_metric=selection_metric,
             validation_evidence=adapt_res.validation_evidence,
+            strict_budget=strict_budget,
         )
     else:
         res = NeuroVisionPipeline().run(
@@ -88,6 +90,7 @@ def cmd_run(
             run_id=run_id,
             selection=selection,
             selection_metric=selection_metric,
+            strict_budget=strict_budget,
         )
     ev = res.evaluation_summary
     headline_bacc = ev.pooled_metrics.balanced_accuracy if ev.pooled_is_oof else ev.mean_fold_balanced_accuracy
@@ -255,6 +258,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--profile", default=None, help="Confirmed YAML dataset profile path")
     p_run.add_argument("--selection", choices=["fixed", "nested"], default="fixed", help="Model selection strategy")
     p_run.add_argument("--selection-metric", choices=["balanced_accuracy", "macro_f1"], default="balanced_accuracy")
+    p_run.add_argument(
+        "--strict-budget",
+        action="store_true",
+        help="Abort the run when a fold exceeds max_train_seconds (default: record and continue)",
+    )
 
     p_pred = sub.add_parser("predict", help="Run inference with a saved model artifact")
     p_pred.add_argument("model_path")
@@ -288,6 +296,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    # BLK-24: honour the user's project.log_level, falling back to process defaults.
+    cfg_path = getattr(args, "config_path", None)
+    try:
+        from emolab.config import configure_logging, get_settings
+
+        cfg_level = load_config(cfg_path).project.log_level if cfg_path else get_settings().log_level
+        configure_logging(cfg_level or get_settings().log_level)
+    except Exception:
+        from emolab.config import configure_logging, get_settings
+
+        configure_logging(get_settings().log_level)
     try:
         if args.command == "inspect":
             print(json.dumps(cmd_inspect(args.dataset_path, full=args.full, draft_profile=args.draft_profile), indent=2))
@@ -300,6 +319,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 profile_path=args.profile,
                 selection=args.selection,
                 selection_metric=args.selection_metric,
+                strict_budget=args.strict_budget,
             ), indent=2))
         elif args.command == "predict":
             print(json.dumps(cmd_predict(

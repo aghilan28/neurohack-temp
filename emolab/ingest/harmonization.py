@@ -525,12 +525,15 @@ def build_preprocessing_state_from_profile(
         return OperationStatus.PERFORMED if v else OperationStatus.NOT_PERFORMED
 
     ref_st = OperationStatus.PERFORMED if history.referenced else OperationStatus.UNKNOWN
+    # BLK-13: filtered=True does not specify which filter ran, so keep bandpass/highpass/lowpass UNKNOWN;
+    # filtered=False explicitly certifies no filtering occurred.
+    filt_st = OperationStatus.NOT_PERFORMED if history.filtered is False else OperationStatus.UNKNOWN
     return PreprocessingState(
         original_sfreq=sfreq,
         current_sfreq=sfreq,
-        bandpass_status=OperationStatus.UNKNOWN,
-        highpass_status=OperationStatus.UNKNOWN,
-        lowpass_status=OperationStatus.UNKNOWN,
+        bandpass_status=filt_st,
+        highpass_status=filt_st,
+        lowpass_status=filt_st,
         notch_status=_map_bool(history.notch_applied),
         reference_status=ref_st,
         reference_scheme=history.referenced,
@@ -570,9 +573,10 @@ class UniversalMetadataLabelResolver(MetadataLabelResolver):
                 update={"label_mapping": dict(profile.labels.class_mapping)}
             )
         eff_transform = target_transform
-        if eff_transform is None and profile and profile.targets.binarize_threshold is not None and profile.labels.rating_dimensions:
+        target_dims = profile.labels.rating_dimensions or profile.targets.target_names if profile else ()
+        if eff_transform is None and profile and profile.targets.binarize_threshold is not None and target_dims:
             eff_transform = TargetTransformSpec(
-                source_dimension=profile.labels.rating_dimensions[0],
+                source_dimension=target_dims[0],
                 transform_type="threshold",
                 threshold=profile.targets.binarize_threshold,
             )
@@ -735,6 +739,20 @@ class UniversalMetadataLabelResolver(MetadataLabelResolver):
         if len(interpretation.payloads) == 1 and "trial_boundaries" in interpretation.payloads[0].raw_metadata:
             merged_meta["trial_boundaries"] = interpretation.payloads[0].raw_metadata["trial_boundaries"]
 
+        if profile and profile.channels.count is not None and len(ref_channels or ()) != profile.channels.count:
+            from .profile import ProfileValidationError
+
+            raise ProfileValidationError(
+                f"channels.count declares {profile.channels.count} but dataset has {len(ref_channels or ())}"
+            )
+        if profile and profile.channels.types:
+            from .profile import ProfileValidationError
+
+            got_types = tuple(c.channel_type for c in (ref_channels or ()))
+            if got_types != tuple(profile.channels.types):
+                raise ProfileValidationError(
+                    f"channels.types mismatch: declared {profile.channels.types}, got {got_types}"
+                )
         prep_state = build_preprocessing_state_from_profile(
             profile.preprocessing if profile else None,
             sfreq=ref_sf,
