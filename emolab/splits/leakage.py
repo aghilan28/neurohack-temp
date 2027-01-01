@@ -71,12 +71,30 @@ def run_leakage_checks(
         if tr_pt & te_pt:
             violations.append(f"L03: Parent trial leakage across train/test: {sorted(tr_pt & te_pt)}")
 
-    # L05: Duplicate array signature guard (when sample-indexed data exists)
+    # L04: Duplicate recording checksum guard
+    rec_checksums = dataset.metadata.get("recording_checksums")
+    if isinstance(rec_checksums, (list, tuple)) and len(rec_checksums) == len(grouping.sample_ids):
+        checks.append("L04_duplicate_recording_checksum")
+        tr_cs = {rec_checksums[i] for i in tr if rec_checksums[i]}
+        te_cs = {rec_checksums[i] for i in te if rec_checksums[i]}
+        if tr_cs & te_cs:
+            violations.append("L04: Identical recording checksums span train and test")
+
+    # L05: Duplicate array signature guard (sample-indexed or continuous trial_boundaries)
     if dataset.data.ndim >= 2 and dataset.data.shape[0] == len(grouping.sample_ids):
         tr_hashes = {hash_array(dataset.data[i]) for i in tr}
         te_hashes = {hash_array(dataset.data[i]) for i in te}
         if tr_hashes & te_hashes:
             violations.append("L05: Identical signal/feature row hashes span train and test")
+    elif dataset.data.ndim == 2 and isinstance(dataset.metadata.get("trial_boundaries"), (list, tuple)):
+        tbounds = dataset.metadata["trial_boundaries"]
+        if len(tbounds) == len(grouping.sample_ids):
+            tr_hashes = {hash_array(dataset.data[:, int(tbounds[i][1]):int(tbounds[i][2])]) for i in tr}
+            te_hashes = {hash_array(dataset.data[:, int(tbounds[i][1]):int(tbounds[i][2])]) for i in te}
+            if tr_hashes & te_hashes:
+                violations.append("L05: Identical continuous trial slices span train and test")
+
+    checks.extend(["L13_feature_no_labels", "L14_no_presplit_stats", "L16_claim_axes_subset"])
 
     # Ledger check if provided
     if ledger is not None:

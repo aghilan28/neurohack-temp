@@ -11,7 +11,7 @@ from scipy.io import savemat
 
 from emolab.cli.commands import cmd_inspect, cmd_run, cmd_validate
 from emolab.config import load_config
-from emolab.contracts import OperationStatus, RepresentationType
+from emolab.contracts import OperationStatus
 from emolab.features import FeatureEngine
 from emolab.ingest import (
     AdaptabilityPipeline,
@@ -25,7 +25,6 @@ from emolab.ingest import (
     ProfileValidationError,
     ReadinessStatus,
     SemanticMapping,
-    TargetTransformSpec,
     discover_dataset,
     execute_metadata_join,
     load_dataset_profile,
@@ -133,8 +132,11 @@ def test_archetype_patterns_dreamer_deap_seed_and_inference(tmp_path: Path):
 
     # 2. DEAP-style continuous ratings + peripheral channel exclusion + explicit threshold -> NeuroVisionPipeline.run
     deap_npz = tmp_path / "sub-01_deap.npz"
-    np.savez(deap_npz, eeg=rng.normal(size=(12, 3, 128)) * 1e-5)
-    # Build via AdaptabilityPipeline with continuous ratings & select policy
+    np.savez(
+        deap_npz,
+        eeg=rng.normal(size=(12, 3, 128)) * 1e-5,
+        valence=np.array([2.0, 7.0] * 6),
+    )
     prof_deap = DatasetProfileConfig.model_validate({
         "schema_version": "1.0.0",
         "draft": False,
@@ -149,49 +151,37 @@ def test_archetype_patterns_dreamer_deap_seed_and_inference(tmp_path: Path):
             "channel_types": {"C3": "eeg", "C4": "eeg", "ECG": "ecg"},
         },
         "identities": {"filename_regex": r"(sub-\d+)"},
+        "labels": {"field_or_column": "valence", "label_type": "continuous_rating", "rating_dimensions": ("valence",)},
+        "targets": {"target_names": ("low", "high"), "binarize_threshold": 5.0},
     })
-    disc_d = discover_dataset(deap_npz)
-    interp_d = AdaptabilityPipeline().interpreter.interpret(disc_d, profile=prof_deap)
-    # Attach continuous ratings to payload metadata as if read from rating array
-    pld_d = interp_d.payloads[0]
-    pld_with_r = type(pld_d)(
-        **{
-            **pld_d.__dict__,
-            "raw_metadata": {
-                **pld_d.raw_metadata,
-                "continuous_ratings": {"valence": np.array([2.0, 7.0] * 6)},
-            },
-        }
-    )
-    interp_d2 = type(interp_d)(
-        discovery=interp_d.discovery,
-        payloads=(pld_with_r,),
-        proposed_representation=RepresentationType.EPOCHED_EEG,
-    )
-    res_d = AdaptabilityPipeline().resolver.resolve(
-        interp_d2,
+    adapt_d = AdaptabilityPipeline().ingest(
+        deap_npz,
         profile=prof_deap,
         mapping=SemanticMapping(require_labels=True),
-        target_transform=TargetTransformSpec(source_dimension="valence", threshold=5.0),
         channel_policy="select",
     )
-    compat_d = AdaptabilityPipeline().validator.validate(res_d)
-    norm_d = AdaptabilityPipeline().normalizer.normalize(res_d, compat_d)
-    assert norm_d.dataset.data.shape == (12, 2, 128)
-    assert norm_d.dataset.labels.tolist() == [0, 1] * 6
+    ds_d = adapt_d.normalization.dataset
+    assert ds_d.data.shape == (12, 2, 128)
+    assert ds_d.labels.tolist() == [0, 1] * 6
+    assert "dataset_fingerprint" in ds_d.metadata
 
     cfg_run = load_config(overrides={
         "project": {"runs_dir": str(tmp_path / "runs_deap")},
         "model": {"model_id": "L1_LOGREG"},
         "evaluation": {"protocol_id": "P10", "n_splits": 2},
     })
-    run_res = NeuroVisionPipeline().run(cfg_run, dataset=norm_d.dataset, run_id="deap_run")
+    run_res = NeuroVisionPipeline().run(cfg_run, dataset=ds_d, run_id="deap_run")
     assert run_res.evaluation_summary.mean_fold_balanced_accuracy >= 0.0
+    assert (run_res.run_dir / "splits" / "leakage_report.json").exists()
+    assert (run_res.run_dir / "splits" / "fit_ledger.json").exists()
 
     # 3. Inference without labels (missing labels preserved as None)
+    inf_npz = tmp_path / "sub-01_inf.npz"
+    np.savez(inf_npz, eeg=rng.normal(size=(12, 3, 128)) * 1e-5)
+    prof_inf = prof_deap.model_copy(update={"labels": prof_deap.labels.model_copy(update={"field_or_column": None, "rating_dimensions": ()}), "targets": prof_deap.targets.model_copy(update={"binarize_threshold": None})})
     inf_res = AdaptabilityPipeline().ingest(
-        deap_npz,
-        profile=prof_deap,
+        inf_npz,
+        profile=prof_inf,
         mapping=SemanticMapping(require_labels=False),
         channel_policy="select",
     )

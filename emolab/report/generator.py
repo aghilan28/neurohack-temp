@@ -107,10 +107,11 @@ class ReportGenerator:
     ) -> ReportArtifact:
         out_dir = Path(run_dir)
         manifest_p = out_dir / "manifest.json"
+        json_p = out_dir / "evaluation_report.json"
         existing_manifest: dict[str, Any] = {}
         if manifest_p.exists():
-            if not overwrite:
-                raise FileExistsError(f"Run directory already contains manifest.json (refusing silent overwrite): {out_dir}")
+            if json_p.exists() and not overwrite:
+                raise FileExistsError(f"Run directory already contains evaluation_report.json (refusing silent overwrite): {out_dir}")
             try:
                 parsed = json.loads(manifest_p.read_text(encoding="utf-8"))
             except Exception as exc:

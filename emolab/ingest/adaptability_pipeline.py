@@ -121,6 +121,15 @@ class AdaptabilityPipeline:
         )
         compat = self.validator.validate(resolved, raise_on_error=True)
         norm = self.normalizer.normalize(resolved, compat)
+        if config and config.evaluation.protocol_id in {"P01", "P09"}:
+            from emolab.contracts import FieldState
+            from .exceptions import CompatibilityValidationError
+
+            if any(s.subject_id.state == FieldState.MISSING for s in norm.dataset.samples):
+                raise CompatibilityValidationError(
+                    f"Protocol {config.evaluation.protocol_id} requires known subject_id on all samples (L3 withheld)",
+                    context={"protocol_id": config.evaluation.protocol_id, "failed_level": "L3"},
+                )
         passed.append(DatasetValidationLevel.L3_INGESTION_CORRECTNESS)
 
         evidence = ValidationEvidenceRecord(
@@ -137,4 +146,24 @@ class AdaptabilityPipeline:
             interpretation=interp,
             resolution=resolved,
             validation_evidence=evidence,
+        )
+
+    def advance_validation_level(
+        self,
+        evidence: ValidationEvidenceRecord,
+        level: DatasetValidationLevel,
+        *,
+        real_data: Optional[bool] = None,
+        note: Optional[str] = None,
+    ) -> ValidationEvidenceRecord:
+        """Advance ``ValidationEvidenceRecord`` after a downstream stage (L4/L5/L6) succeeds."""
+        passed = tuple(dict.fromkeys([*evidence.passed_levels, level]))
+        notes = (*evidence.notes, note) if note else evidence.notes
+        return evidence.model_copy(
+            update={
+                "level_achieved": level,
+                "passed_levels": passed,
+                "real_data": evidence.real_data if real_data is None else real_data,
+                "notes": notes,
+            }
         )

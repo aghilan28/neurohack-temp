@@ -1,45 +1,700 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DatasetProfile",
-  "type": "object",
-  "required": [
-    "n_recordings",
-    "n_subjects",
-    "n_sessions",
-    "n_trials",
-    "n_stimuli",
-    "n_classes",
-    "has_subject_ids",
-    "has_session_ids",
-    "has_trial_ids",
-    "has_stimulus_ids",
-    "unknown_label_count",
-    "class_counts",
-    "imbalance_ratio",
-    "shared_stimulus_across_subjects",
-    "duplicate_recording_checksums",
-    "sfreq_consistent",
-    "channel_sets_consistent",
-    "potential_leakage_flags"
-  ],
+  "$defs": {
+    "AxesSection": {
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Order",
+          "type": "array"
+        }
+      },
+      "title": "AxesSection",
+      "type": "object"
+    },
+    "ChannelPolicySection": {
+      "additionalProperties": false,
+      "properties": {
+        "selected_channels": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Selected Channels",
+          "type": "array"
+        },
+        "channel_order": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Channel Order",
+          "type": "array"
+        },
+        "channel_types": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Channel Types",
+          "type": "object"
+        }
+      },
+      "title": "ChannelPolicySection",
+      "type": "object"
+    },
+    "ChannelsSection": {
+      "additionalProperties": false,
+      "properties": {
+        "names": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Names",
+          "type": "array"
+        },
+        "types": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Types",
+          "type": "array"
+        },
+        "count": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Count"
+        }
+      },
+      "title": "ChannelsSection",
+      "type": "object"
+    },
+    "DatasetInfoSection": {
+      "additionalProperties": false,
+      "properties": {
+        "dataset_id": {
+          "default": "unspecified",
+          "title": "Dataset Id",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "default": "",
+          "title": "Version",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "schema_version": {
+          "default": "1.0.0",
+          "title": "Schema Version",
+          "type": "string"
+        }
+      },
+      "title": "DatasetInfoSection",
+      "type": "object"
+    },
+    "EvidenceStatus": {
+      "enum": [
+        "observed",
+        "inferred",
+        "unresolved",
+        "user_configured"
+      ],
+      "title": "EvidenceStatus",
+      "type": "string"
+    },
+    "FileRolesSection": {
+      "additionalProperties": false,
+      "properties": {
+        "signal_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Signal Patterns",
+          "type": "array"
+        },
+        "metadata_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Metadata Patterns",
+          "type": "array"
+        },
+        "label_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Label Patterns",
+          "type": "array"
+        },
+        "event_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Event Patterns",
+          "type": "array"
+        },
+        "sidecar_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Sidecar Patterns",
+          "type": "array"
+        },
+        "auxiliary_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Auxiliary Patterns",
+          "type": "array"
+        },
+        "ignored_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Ignored Patterns",
+          "type": "array"
+        }
+      },
+      "title": "FileRolesSection",
+      "type": "object"
+    },
+    "IdentitiesSection": {
+      "additionalProperties": false,
+      "properties": {
+        "subject_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject Source"
+        },
+        "session_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Source"
+        },
+        "trial_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trial Source"
+        },
+        "stimulus_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stimulus Source"
+        },
+        "group_source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Group Source"
+        },
+        "filename_regex": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filename Regex"
+        }
+      },
+      "title": "IdentitiesSection",
+      "type": "object"
+    },
+    "LabelsSection": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "field_or_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field Or Column"
+        },
+        "label_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label Type"
+        },
+        "class_mapping": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Class Mapping",
+          "type": "object"
+        },
+        "rating_dimensions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Rating Dimensions",
+          "type": "array"
+        },
+        "missing_policy": {
+          "default": "error",
+          "title": "Missing Policy",
+          "type": "string"
+        }
+      },
+      "title": "LabelsSection",
+      "type": "object"
+    },
+    "MetadataSection": {
+      "additionalProperties": false,
+      "properties": {
+        "metadata_files": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Metadata Files",
+          "type": "array"
+        },
+        "join_keys": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Join Keys",
+          "type": "array"
+        }
+      },
+      "title": "MetadataSection",
+      "type": "object"
+    },
+    "PreprocessingHistorySection": {
+      "additionalProperties": false,
+      "properties": {
+        "filtered": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filtered"
+        },
+        "notch_applied": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notch Applied"
+        },
+        "resampled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resampled"
+        },
+        "referenced": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Referenced"
+        },
+        "baseline_corrected": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseline Corrected"
+        },
+        "artifact_processed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Artifact Processed"
+        },
+        "notes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        }
+      },
+      "title": "PreprocessingHistorySection",
+      "type": "object"
+    },
+    "SamplingSection": {
+      "additionalProperties": false,
+      "properties": {
+        "sfreq_hz": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sfreq Hz"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "units": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Units"
+        }
+      },
+      "title": "SamplingSection",
+      "type": "object"
+    },
+    "SignalsSection": {
+      "additionalProperties": false,
+      "properties": {
+        "reader_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reader Id"
+        },
+        "adapter_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adapter Id"
+        },
+        "data_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data Path"
+        },
+        "nested_field_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nested Field Path"
+        }
+      },
+      "title": "SignalsSection",
+      "type": "object"
+    },
+    "StructureSection": {
+      "additionalProperties": false,
+      "properties": {
+        "representation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Representation"
+        },
+        "organization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Organization"
+        }
+      },
+      "title": "StructureSection",
+      "type": "object"
+    },
+    "TargetsSection": {
+      "additionalProperties": false,
+      "properties": {
+        "target_names": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Names",
+          "type": "array"
+        },
+        "binarize_threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Binarize Threshold"
+        }
+      },
+      "title": "TargetsSection",
+      "type": "object"
+    },
+    "TrialsSection": {
+      "additionalProperties": false,
+      "properties": {
+        "trial_dimension": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trial Dimension"
+        },
+        "variable_length": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Variable Length"
+        }
+      },
+      "title": "TrialsSection",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Strict versioned YAML Dataset Profile describing how NeuroVision should interpret a dataset.",
   "properties": {
-    "n_recordings": { "type": "integer", "minimum": 0 },
-    "n_subjects": { "type": "integer", "minimum": 0 },
-    "n_sessions": { "type": "integer", "minimum": 0 },
-    "n_trials": { "type": "integer", "minimum": 0 },
-    "n_stimuli": { "type": "integer", "minimum": 0 },
-    "n_classes": { "type": "integer", "minimum": 0 },
-    "has_subject_ids": { "type": "boolean" },
-    "has_session_ids": { "type": "boolean" },
-    "has_trial_ids": { "type": "boolean" },
-    "has_stimulus_ids": { "type": "boolean" },
-    "unknown_label_count": { "type": "integer", "minimum": 0 },
-    "class_counts": { "type": "object", "additionalProperties": { "type": "integer" } },
-    "imbalance_ratio": { "type": "number", "minimum": 0 },
-    "shared_stimulus_across_subjects": { "type": "boolean" },
-    "duplicate_recording_checksums": { "type": "integer", "minimum": 0 },
-    "sfreq_consistent": { "type": "boolean" },
-    "channel_sets_consistent": { "type": "boolean" },
-    "potential_leakage_flags": { "type": "array", "items": { "type": "string" } }
-  }
+    "schema_version": {
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "draft": {
+      "default": true,
+      "title": "Draft",
+      "type": "boolean"
+    },
+    "confirmed_by_user": {
+      "default": false,
+      "title": "Confirmed By User",
+      "type": "boolean"
+    },
+    "evidence": {
+      "additionalProperties": {
+        "$ref": "#/$defs/EvidenceStatus"
+      },
+      "title": "Evidence",
+      "type": "object"
+    },
+    "dataset": {
+      "$ref": "#/$defs/DatasetInfoSection"
+    },
+    "files": {
+      "$ref": "#/$defs/FileRolesSection"
+    },
+    "signals": {
+      "$ref": "#/$defs/SignalsSection"
+    },
+    "structure": {
+      "$ref": "#/$defs/StructureSection"
+    },
+    "axes": {
+      "$ref": "#/$defs/AxesSection"
+    },
+    "sampling": {
+      "$ref": "#/$defs/SamplingSection"
+    },
+    "channels": {
+      "$ref": "#/$defs/ChannelsSection"
+    },
+    "identities": {
+      "$ref": "#/$defs/IdentitiesSection"
+    },
+    "metadata": {
+      "$ref": "#/$defs/MetadataSection"
+    },
+    "labels": {
+      "$ref": "#/$defs/LabelsSection"
+    },
+    "trials": {
+      "$ref": "#/$defs/TrialsSection"
+    },
+    "preprocessing": {
+      "$ref": "#/$defs/PreprocessingHistorySection"
+    },
+    "channel_policy": {
+      "$ref": "#/$defs/ChannelPolicySection"
+    },
+    "targets": {
+      "$ref": "#/$defs/TargetsSection"
+    }
+  },
+  "title": "DatasetProfileConfig",
+  "type": "object"
 }

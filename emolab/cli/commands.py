@@ -97,6 +97,7 @@ def cmd_predict(
     dataset_path: str | Path,
     *,
     config_path: Optional[str | Path] = None,
+    profile_path: Optional[str | Path] = None,
     out_csv: Optional[str | Path] = None,
     trusted_sha256: Optional[str] = None,
     allow_untrusted_artifact: bool = False,
@@ -149,10 +150,18 @@ def cmd_predict(
     else:
         fnames = tuple(meta.get("feature_names") or ())
         mapping = SemanticMapping(feature_columns=fnames) if fnames else None
-    ing = IngestionService().ingest(dataset_path, config=cfg, mapping=mapping, require_labels=False)
+    if profile_path is not None:
+        ds = IngestionService().ingest_with_profile(
+            dataset_path,
+            profile_path=profile_path,
+            config=cfg,
+            mapping=mapping,
+        ).normalization.dataset
+    else:
+        ds = IngestionService().ingest(dataset_path, config=cfg, mapping=mapping, require_labels=False).dataset
     out = NeuroVisionPipeline().predict(
         model_path,
-        ing.dataset,
+        ds,
         out_csv=out_csv,
         expected_sha256=eff_sha,
         trusted_local=allow_untrusted_artifact,
@@ -239,6 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pred.add_argument("model_path")
     p_pred.add_argument("dataset_path")
     p_pred.add_argument("--config", default=None)
+    p_pred.add_argument("--profile", default=None, help="Confirmed YAML dataset profile path")
     p_pred.add_argument("--out", default=None)
     p_pred.add_argument("--trusted-sha256", default=None)
     p_pred.add_argument("--allow-untrusted-artifact", action="store_true")
@@ -278,6 +288,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 args.model_path,
                 args.dataset_path,
                 config_path=args.config,
+                profile_path=args.profile,
                 out_csv=args.out,
                 trusted_sha256=args.trusted_sha256,
                 allow_untrusted_artifact=args.allow_untrusted_artifact,

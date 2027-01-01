@@ -528,9 +528,9 @@ def build_preprocessing_state_from_profile(
     return PreprocessingState(
         original_sfreq=sfreq,
         current_sfreq=sfreq,
-        bandpass_status=_map_bool(history.filtered),
-        highpass_status=_map_bool(history.filtered),
-        lowpass_status=_map_bool(history.filtered),
+        bandpass_status=OperationStatus.UNKNOWN,
+        highpass_status=OperationStatus.UNKNOWN,
+        lowpass_status=OperationStatus.UNKNOWN,
         notch_status=_map_bool(history.notch_applied),
         reference_status=ref_st,
         reference_scheme=history.referenced,
@@ -558,134 +558,219 @@ class UniversalMetadataLabelResolver(MetadataLabelResolver):
     ) -> ResolutionResult:
         if not interpretation.payloads:
             raise MappingValidationError("InterpretationResult has no payloads to resolve")
-        pld = interpretation.payloads[0]
-        if pld.data is None:
-            raise MappingValidationError("Payload data is None; Phase 4 resolution requires materialized signal/feature array")
 
         rep = interpretation.proposed_representation or (
             RepresentationType(profile.structure.representation)
             if profile and profile.structure.representation
             else RepresentationType.EPOCHED_EEG
         )
-        sf = pld.sampling_frequency
-        if profile and profile.sampling.sfreq_hz is not None:
-            if sf.state in {FieldState.KNOWN, FieldState.DECLARED} and sf.value is not None and float(sf.value) != float(profile.sampling.sfreq_hz):
-                raise CompatibilityValidationError(
-                    f"Sampling frequency mismatch: payload={sf.value} Hz != profile={profile.sampling.sfreq_hz} Hz"
+        eff_mapping = mapping
+        if profile and profile.labels.class_mapping and (eff_mapping is None or not eff_mapping.label_mapping):
+            eff_mapping = (eff_mapping or SemanticMapping()).model_copy(
+                update={"label_mapping": dict(profile.labels.class_mapping)}
+            )
+        eff_transform = target_transform
+        if eff_transform is None and profile and profile.targets.binarize_threshold is not None and profile.labels.rating_dimensions:
+            eff_transform = TargetTransformSpec(
+                source_dimension=profile.labels.rating_dimensions[0],
+                transform_type="threshold",
+                threshold=profile.targets.binarize_threshold,
+            )
+
+        all_data: list[np.ndarray] = []
+        all_samples: list[SampleRef] = []
+        all_labels: list[np.ndarray] = []
+        all_ratings: dict[str, list[np.ndarray]] = {}
+        source_files: list[str] = []
+        ref_channels: Optional[tuple[ChannelMeta, ...]] = None
+        ref_sf: Optional[Field[float]] = None
+        ref_units: Optional[Field[str]] = None
+        ref_feat_names: Optional[tuple[str, ...]] = None
+        ref_lspec: Optional[LabelSpec] = None
+        req_lbls = bool(eff_mapping.require_labels) if eff_mapping else (config.dataset.require_labels if config else False)
+        sample_offset = 0
+
+        for p_idx, pld in enumerate(interpretation.payloads):
+            if pld.data is None:
+                raise MappingValidationError(
+                    f"Payload[{p_idx}] ({pld.source_path}) data is None; Phase 4 resolution requires materialized array"
                 )
-            sf = Field.declared(float(profile.sampling.sfreq_hz), source="profile")
+            source_files.append(pld.source_path)
 
-        u_val = profile.sampling.units if profile and profile.sampling.units else None
-        units = Field.declared(u_val, source="profile") if u_val else (
-            Field.known(pld.channel_units.value[0], source="payload")
-            if pld.channel_units.state in {FieldState.KNOWN, FieldState.DECLARED} and pld.channel_units.value
-            else Field.unknown("units not specified")
-        )
+            sf = pld.sampling_frequency
+            if profile and profile.sampling.sfreq_hz is not None:
+                if sf.state in {FieldState.KNOWN, FieldState.DECLARED} and sf.value is not None and float(sf.value) != float(profile.sampling.sfreq_hz):
+                    raise CompatibilityValidationError(
+                        f"Sampling frequency mismatch in {pld.source_path}: payload={sf.value} Hz != profile={profile.sampling.sfreq_hz} Hz"
+                    )
+                sf = Field.declared(float(profile.sampling.sfreq_hz), source="profile")
 
-        # Channels
-        ch_names = tuple(profile.channels.names) if profile and profile.channels.names else (pld.channel_labels.value or ())
-        ch_types = profile.channel_policy.channel_types if profile else {}
-        channels = tuple(
-            ChannelMeta(
-                index=i,
-                original_label=name,
-                channel_type=ch_types.get(name, "eeg"),
-            )
-            for i, name in enumerate(ch_names)
-        )
-        data = pld.data
-        if rep != RepresentationType.PRE_EXTRACTED_FEATURES and channels:
-            exp_ch = tuple(profile.channel_policy.selected_channels or profile.channel_policy.channel_order or ch_names) if profile else ch_names
-            harm = harmonize_channels(
-                data,
-                channels,
-                policy=channel_policy,
-                expected_channels=exp_ch,
-                expected_types=ch_types or None,
-                rep=rep,
-            )
-            data = harm.data
-            channels = harm.channels
+            u_val = profile.sampling.units if profile and profile.sampling.units else None
+            if u_val:
+                units = Field.declared(u_val, source="profile")
+            elif pld.channel_units.state in {FieldState.KNOWN, FieldState.DECLARED} and pld.channel_units.value:
+                uniq_u = {str(u) for u in pld.channel_units.value if u and str(u).lower() != "unknown"}
+                units = Field.known(next(iter(uniq_u)), source="payload") if len(uniq_u) == 1 else Field.unknown("mixed or unknown channel units")
+            else:
+                units = Field.unknown("units not specified")
 
-        n_obs = 1 if rep == RepresentationType.CONTINUOUS_EEG else int(data.shape[0])
-        # Filename regex identity candidate
-        fname_subj: Optional[str] = None
-        if profile and profile.identities.filename_regex and pld.source_path:
-            m = re.search(profile.identities.filename_regex, Path(pld.source_path).name)
-            if m:
-                fname_subj = m.group(1) if m.groups() else m.group(0)
-
-        samples: list[SampleRef] = []
-        for idx in range(n_obs):
-            sources = [
-                ("filename", {"subject_id": fname_subj}),
-                ("positional", {"trial_id": f"pos_{idx}"}),
-            ]
-            res_ids, _ = resolve_identities(
-                sources,
-                record_ref=f"{Path(pld.source_path).name}[{idx}]",
-                overrides=overrides,
-                allow_positional_identity=allow_positional_identity,
-            )
-            samples.append(
-                SampleRef(
-                    sample_id=f"s_{idx}",
-                    subject_id=res_ids["subject_id"],
-                    session_id=res_ids["session_id"],
-                    trial_id=res_ids["trial_id"],
-                    stimulus_id=res_ids["stimulus_id"],
-                    group_id=res_ids["group_id"],
-                    window_id=res_ids["window_id"],
+            ch_names = tuple(profile.channels.names) if profile and profile.channels.names else (pld.channel_labels.value or ())
+            ch_types = profile.channel_policy.channel_types if profile else {}
+            def _infer_ch_type(cname: str) -> str:
+                if cname in ch_types:
+                    return ch_types[cname]
+                low = cname.lower()
+                for aux_t in ("eog", "ecg", "emg", "gsr", "eda", "resp", "ppg"):
+                    if aux_t in low:
+                        return aux_t
+                return "eeg"
+            channels = tuple(
+                ChannelMeta(
+                    index=i,
+                    original_label=name,
+                    channel_type=_infer_ch_type(name),
+                    unit=(
+                        Field.known(pld.channel_units.value[i], source="payload")
+                        if pld.channel_units.value and i < len(pld.channel_units.value)
+                        else Field.unknown("unit not specified")
+                    ),
                 )
+                for i, name in enumerate(ch_names)
             )
+            data = pld.data
+            if rep != RepresentationType.PRE_EXTRACTED_FEATURES and channels:
+                exp_ch = tuple(profile.channel_policy.selected_channels or profile.channel_policy.channel_order or ch_names) if profile else ch_names
+                harm = harmonize_channels(
+                    data,
+                    channels,
+                    policy=channel_policy,
+                    expected_channels=exp_ch,
+                    expected_types=ch_types or None,
+                    rep=rep,
+                )
+                data = harm.data
+                channels = harm.channels
 
-        raw_lbls = pld.raw_metadata.get("labels")
-        cont_ratings = pld.raw_metadata.get("continuous_ratings")
-        req_lbls = bool(mapping.require_labels) if mapping else (config.dataset.require_labels if config else False)
-        labels_arr, lspec, ratings_out = resolve_labels_and_targets(
-            raw_lbls,
-            mapping=mapping,
-            target_transform=target_transform,
-            continuous_ratings=cont_ratings,
-            require_labels=req_lbls,
-            label_source=Path(pld.source_path).name if pld.source_path else "payload",
+            if ref_channels is None:
+                ref_channels, ref_sf, ref_units, ref_feat_names = channels, sf, units, pld.column_names
+            else:
+                if tuple(c.original_label for c in channels) != tuple(c.original_label for c in ref_channels):
+                    raise CompatibilityValidationError(
+                        f"Channel mismatch across payloads: {source_files}"
+                    )
+                if sf.value != ref_sf.value:
+                    raise CompatibilityValidationError(
+                        f"Sampling frequency mismatch across payloads: {source_files}"
+                    )
+                if pld.column_names != ref_feat_names:
+                    raise CompatibilityValidationError(
+                        f"Feature names mismatch across payloads: {source_files}"
+                    )
+
+            n_obs = 1 if rep == RepresentationType.CONTINUOUS_EEG else int(data.shape[0])
+            fname_subj: Optional[str] = None
+            if profile and profile.identities.filename_regex and pld.source_path:
+                m = re.search(profile.identities.filename_regex, Path(pld.source_path).name)
+                if m:
+                    fname_subj = m.group(1) if m.groups() else m.group(0)
+
+            ext_ids = pld.raw_metadata.get("extracted_identities", {})
+            trial_ids_meta = pld.raw_metadata.get("trial_ids")
+            for idx in range(n_obs):
+                rec_map: dict[str, Optional[str]] = {}
+                for id_f in _IDENTITY_FIELDS:
+                    seq = ext_ids.get(id_f)
+                    if seq is not None and idx < len(seq):
+                        rec_map[id_f] = seq[idx]
+                if trial_ids_meta and idx < len(trial_ids_meta) and "trial_id" not in rec_map:
+                    rec_map["trial_id"] = str(trial_ids_meta[idx])
+                sources = [
+                    ("recording", rec_map),
+                    ("filename", {"subject_id": fname_subj}),
+                    ("positional", {"trial_id": f"pos_{sample_offset + idx}"}),
+                ]
+                res_ids, _ = resolve_identities(
+                    sources,
+                    record_ref=f"{Path(pld.source_path).name}[{idx}]",
+                    overrides=overrides,
+                    allow_positional_identity=allow_positional_identity,
+                )
+                all_samples.append(
+                    SampleRef(
+                        sample_id=f"s_{sample_offset + idx}",
+                        subject_id=res_ids["subject_id"],
+                        session_id=res_ids["session_id"],
+                        trial_id=res_ids["trial_id"],
+                        stimulus_id=res_ids["stimulus_id"],
+                        group_id=res_ids["group_id"],
+                        window_id=res_ids["window_id"],
+                    )
+                )
+            sample_offset += n_obs
+
+            raw_lbls = pld.raw_metadata.get("labels")
+            cont_ratings = pld.raw_metadata.get("continuous_ratings")
+            labels_arr, lspec, ratings_out = resolve_labels_and_targets(
+                raw_lbls,
+                mapping=eff_mapping,
+                target_transform=eff_transform,
+                continuous_ratings=cont_ratings,
+                require_labels=req_lbls,
+                label_source=Path(pld.source_path).name if pld.source_path else "payload",
+            )
+            if labels_arr is not None:
+                all_labels.append(labels_arr)
+            if ref_lspec is None:
+                ref_lspec = lspec
+            for r_k, r_v in ratings_out.items():
+                all_ratings.setdefault(r_k, []).append(r_v)
+            all_data.append(data)
+
+        merged_data = all_data[0] if len(all_data) == 1 else (
+            np.concatenate(all_data, axis=1) if rep == RepresentationType.CONTINUOUS_EEG else np.concatenate(all_data, axis=0)
         )
+        merged_labels = np.concatenate(all_labels, axis=0) if all_labels else None
+        merged_ratings = {k: np.concatenate(v, axis=0) for k, v in all_ratings.items()}
+        merged_meta = {**interpretation.metadata, "continuous_ratings": merged_ratings, "source_files": source_files}
+        if len(interpretation.payloads) == 1 and "trial_boundaries" in interpretation.payloads[0].raw_metadata:
+            merged_meta["trial_boundaries"] = interpretation.payloads[0].raw_metadata["trial_boundaries"]
 
         prep_state = build_preprocessing_state_from_profile(
             profile.preprocessing if profile else None,
-            sfreq=sf,
+            sfreq=ref_sf,
         )
         axes = (
             ("channels", "time")
             if rep == RepresentationType.CONTINUOUS_EEG
             else (("trials", "channels", "time") if rep == RepresentationType.EPOCHED_EEG else ("samples", "features"))
         )
+        first_pld = interpretation.payloads[0]
         prov = append_provenance_step(
-            interpretation.provenance or pld.provenance,
+            interpretation.provenance or first_pld.provenance,
             component="universal_metadata_label_resolver",
             step="resolve_metadata_and_labels",
             dataset_id=profile.dataset.dataset_id if profile else "resolved",
         )
         return ResolutionResult(
             identity=DatasetIdentity(
-                dataset_id=profile.dataset.dataset_id if profile else Path(pld.source_path).stem,
+                dataset_id=profile.dataset.dataset_id if profile else Path(first_pld.source_path).stem,
                 dataset_version=(profile.dataset.version or "1.0.0") if profile else "1.0.0",
-                logical_name=Path(pld.source_path).name if pld.source_path else "",
+                logical_name=Path(first_pld.source_path).name if first_pld.source_path else "",
             ),
             representation_type=rep,
-            data=data,
+            data=merged_data,
             axes=axes,
-            sampling_frequency=sf,
-            units=units,
-            channels=channels,
-            feature_names=pld.column_names,
-            samples=tuple(samples),
-            labels=labels_arr,
-            label_spec=lspec,
+            sampling_frequency=ref_sf,
+            units=ref_units,
+            channels=ref_channels or (),
+            feature_names=ref_feat_names or (),
+            samples=tuple(all_samples),
+            labels=merged_labels,
+            label_spec=ref_lspec,
             preprocessing_state=prep_state,
             allow_nonfinite=(rep == RepresentationType.PRE_EXTRACTED_FEATURES),
             require_labels=req_lbls,
-            metadata={"continuous_ratings": ratings_out, **interpretation.metadata},
+            metadata=merged_meta,
             provenance=prov,
         )
 
@@ -703,6 +788,8 @@ class UniversalCanonicalNormalizer(CanonicalNormalizer):
                 f"Refusing canonical normalization for incompatible ResolutionResult: {list(compatibility.errors)}",
                 context={"errors": list(compatibility.errors), "checks": compatibility.checks},
             )
+        from emolab.tracking import compute_dataset_fingerprint
+
         prov = append_provenance_step(
             resolved.provenance,
             component="universal_canonical_normalizer",
@@ -724,6 +811,23 @@ class UniversalCanonicalNormalizer(CanonicalNormalizer):
             provenance=prov,
             metadata=resolved.metadata,
             allow_nonfinite=resolved.allow_nonfinite,
+        )
+        ds = EEGDataset(
+            identity=ds.identity,
+            representation_type=ds.representation_type,
+            data=ds.data,
+            axes=ds.axes,
+            sampling_frequency=ds.sampling_frequency,
+            units=ds.units,
+            channels=ds.channels,
+            feature_names=ds.feature_names,
+            samples=ds.samples,
+            labels=ds.labels,
+            label_spec=ds.label_spec,
+            preprocessing_state=ds.preprocessing_state,
+            provenance=ds.provenance,
+            metadata={**ds.metadata, "dataset_fingerprint": compute_dataset_fingerprint(ds)},
+            allow_nonfinite=ds.allow_nonfinite,
         )
         validation = ds.validate()
         if not validation.valid:

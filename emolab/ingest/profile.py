@@ -112,6 +112,18 @@ class StructureSection(_StrictProfileModel):
             raise ProfileValidationError(f"Invalid structure.representation: {v!r}")
         return v
 
+    @field_validator("organization")
+    @classmethod
+    def _check_org(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in {"single_file", "multi_subject", "multi_session", "mixed"}:
+            raise ProfileValidationError(f"Invalid structure.organization: {v!r}")
+        return v
+    @classmethod
+    def _check_rep(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in {"continuous_eeg", "epoched_eeg", "pre_extracted_features"}:
+            raise ProfileValidationError(f"Invalid structure.representation: {v!r}")
+        return v
+
 
 class AxesSection(_StrictProfileModel):
     order: tuple[str, ...] = ()
@@ -258,6 +270,17 @@ def load_dataset_profile(
             f"Dataset profile {p} is still an unconfirmed draft (draft={profile.draft}, "
             f"confirmed_by_user={profile.confirmed_by_user}); review and confirm before ingestion"
         )
+    if require_confirmed:
+        if profile.evidence.get("axes.order") == EvidenceStatus.UNRESOLVED and not profile.axes.order:
+            raise ProfileValidationError(f"Profile {p} has unresolved 'axes.order'")
+        if profile.evidence.get("structure.representation") == EvidenceStatus.UNRESOLVED and not profile.structure.representation:
+            raise ProfileValidationError(f"Profile {p} has unresolved 'structure.representation'")
+        if (
+            profile.evidence.get("sampling.sfreq_hz") == EvidenceStatus.UNRESOLVED
+            and profile.sampling.sfreq_hz is None
+            and profile.structure.representation != "pre_extracted_features"
+        ):
+            raise ProfileValidationError(f"Profile {p} has unresolved 'sampling.sfreq_hz'")
     return profile
 
 
@@ -347,7 +370,7 @@ def generate_draft_profile(report: "DatasetInspectionReport") -> DatasetProfileC
         signals=SignalsSection(),
         structure=StructureSection(
             representation=rep,
-            organization="single_file" if summary.get("file_count", 0) == 1 else "multi_file",
+            organization="single_file" if summary.get("file_count", 0) == 1 else "mixed",
         ),
         axes=AxesSection(order=axes_order),
         sampling=SamplingSection(

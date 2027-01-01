@@ -289,7 +289,12 @@ def extract_trials_from_container(
                     f"Trial field {k!r} is not a numeric array ({type(arr).__name__})",
                     context={"file": source_path, "field": k},
                 )
-            c_arr, ax_rec = interpret_axes(arr, declared_axes, source_label=f"{source_field}.{k}")
+            c_arr, ax_rec = interpret_axes(
+                arr,
+                declared_axes,
+                expected_representation=RepresentationType.CONTINUOUS_EEG,
+                source_label=f"{source_field}.{k}",
+            )
             extracted.append(
                 ExtractedTrial(
                     trial_id=k,
@@ -475,15 +480,40 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                         )
                     trial_collections[entry.relative_path] = tc
                     notes.append(f"{entry.relative_path}: extracted {len(tc.trials)} trials (variable_length={tc.has_variable_lengths})")
+                    if not tc.has_variable_lengths and len(set(tc.channel_counts)) == 1:
+                        mat_data = np.stack([t.data for t in tc.trials], axis=0)
+                        mat_axes: tuple[str, ...] = ("trials", "channels", "time")
+                        rep_enum = RepresentationType.EPOCHED_EEG
+                        trial_bounds = ()
+                        hist_note = "trials->epoched_stack"
+                    else:
+                        mat_data = np.concatenate([t.data for t in tc.trials], axis=1)
+                        mat_axes = ("channels", "time")
+                        rep_enum = RepresentationType.CONTINUOUS_EEG
+                        offset = 0
+                        bounds_list: list[tuple[str, int, int]] = []
+                        for t in tc.trials:
+                            bounds_list.append((t.trial_id, offset, offset + t.n_samples))
+                            offset += t.n_samples
+                        trial_bounds = tuple(bounds_list)
+                        hist_note = "trials->per_trial_continuous"
+                    prov = append_provenance_step(prov, component="universal_dataset_interpreter", step=hist_note)
                     payloads.append(
                         RawPayload(
                             source_path=entry.path,
                             physical_format=entry.extension.lstrip(".").upper(),
                             reader_id="mat_interpreter",
+                            data=mat_data,
+                            axes=mat_axes,
                             sampling_frequency=sf_field,
                             channel_units=Field.declared((u_val,), source="profile") if u_val else Field.unknown("not resolved"),
                             epoch_info={"n_trials": len(tc.trials), "sample_lengths": tc.sample_lengths},
-                            raw_metadata={"nested_field_path": nested_path, "variable_length": tc.has_variable_lengths},
+                            raw_metadata={
+                                "nested_field_path": nested_path,
+                                "variable_length": tc.has_variable_lengths,
+                                "trial_boundaries": trial_bounds,
+                                "trial_ids": tuple(t.trial_id for t in tc.trials),
+                            },
                             provenance=prov,
                         )
                     )
@@ -524,7 +554,8 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                     or nested_path
                 )
                 eff_lbl_key = (
-                    (mapping.label_key if mapping else None)
+                    (profile.labels.field_or_column if profile and profile.labels.field_or_column else None)
+                    or (mapping.label_key if mapping else None)
                     or (config.dataset.label_key if config else None)
                 )
                 if pld.data is None and pld.named_arrays:
@@ -537,21 +568,73 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                             sel_arr = next(iter(pld.named_arrays.values()))
                     if sel_arr is not None:
                         extra_raw = dict(pld.raw_metadata)
-                        if eff_lbl_key and eff_lbl_key in pld.named_arrays:
-                            extra_raw["labels"] = np.asarray(pld.named_arrays[eff_lbl_key]).reshape(-1).tolist()
+                        if eff_lbl_key:
+                            if eff_lbl_key not in pld.named_arrays:
+                                raise InterpretationError(f"Declared label field {eff_lbl_key!r} not found in {entry.relative_path}")
+                            lbl_arr = np.asarray(pld.named_arrays[eff_lbl_key])
+                            if profile and (profile.labels.label_type == "continuous_rating" or profile.labels.rating_dimensions):
+                                dims = profile.labels.rating_dimensions or (eff_lbl_key,)
+                                if lbl_arr.ndim == 2 and lbl_arr.shape[1] == len(dims):
+                                    extra_raw["continuous_ratings"] = {d: lbl_arr[:, i].astype(np.float64) for i, d in enumerate(dims)}
+                                else:
+                                    extra_raw["continuous_ratings"] = {dims[0]: lbl_arr.reshape(-1).astype(np.float64)}
+                            else:
+                                extra_raw["labels"] = lbl_arr.reshape(-1).tolist()
+                        if profile and profile.labels.rating_dimensions and "continuous_ratings" not in extra_raw:
+                            ratings_dict: dict[str, np.ndarray] = {}
+                            for rdim in profile.labels.rating_dimensions:
+                                for cand_k in (rdim, f"labels_{rdim}"):
+                                    if cand_k in pld.named_arrays:
+                                        ratings_dict[rdim] = np.asarray(pld.named_arrays[cand_k], dtype=np.float64).reshape(-1)
+                                        break
+                            if ratings_dict:
+                                extra_raw["continuous_ratings"] = ratings_dict
+                        ext_ids: dict[str, list[str]] = {}
+                        id_sources = {
+                            "subject_id": (profile.identities.subject_source if profile else None) or (mapping.subject_key if mapping else None) or (config.dataset.subject_key if config else None),
+                            "session_id": (profile.identities.session_source if profile else None) or (mapping.session_key if mapping else None) or (config.dataset.session_key if config else None),
+                            "trial_id": (profile.identities.trial_source if profile else None) or (mapping.trial_key if mapping else None) or (config.dataset.trial_key if config else None),
+                            "stimulus_id": (profile.identities.stimulus_source if profile else None) or (mapping.stimulus_key if mapping else None) or (config.dataset.stimulus_key if config else None),
+                            "group_id": (profile.identities.group_source if profile else None) or (mapping.group_key if mapping else None) or (config.dataset.group_key if config else None),
+                        }
+                        for id_f, src_k in id_sources.items():
+                            if src_k and src_k in pld.named_arrays:
+                                ext_ids[id_f] = [str(x) for x in np.asarray(pld.named_arrays[src_k]).reshape(-1).tolist()]
+                        if ext_ids:
+                            extra_raw["extracted_identities"] = ext_ids
                         pld = _dc_replace(pld, data=sel_arr, raw_metadata=extra_raw)
                 elif pld.data is None and pld.tabular_data is not None:
                     df = pld.tabular_data
-                    lbl_col = (mapping.label_field if mapping else None) or (config.labels.target_field if config else None)
+                    lbl_col = (
+                        (profile.labels.field_or_column if profile and profile.labels.field_or_column else None)
+                        or (mapping.label_field if mapping else None)
+                        or (config.labels.target_field if config else None)
+                    )
+                    id_cols = {
+                        "subject_id": (profile.identities.subject_source if profile else None) or (mapping.subject_field if mapping else None) or (config.metadata.subject_field if config else None),
+                        "session_id": (profile.identities.session_source if profile else None) or (mapping.session_field if mapping else None) or (config.metadata.session_field if config else None),
+                        "trial_id": (profile.identities.trial_source if profile else None) or (mapping.trial_field if mapping else None) or (config.metadata.trial_field if config else None),
+                        "stimulus_id": (profile.identities.stimulus_source if profile else None) or (mapping.stimulus_field if mapping else None) or (config.metadata.stimulus_field if config else None),
+                        "group_id": (profile.identities.group_source if profile else None) or (mapping.group_field if mapping else None) or (config.metadata.group_field if config else None),
+                    }
+                    exclude_cols = {c for c in (lbl_col, *id_cols.values()) if c}
                     feat_cols = list(mapping.feature_columns) if (mapping and mapping.feature_columns) else (
                         list(config.metadata.feature_columns) if (config and config.metadata.feature_columns) else [
-                            c for c in pld.raw_metadata.get("numeric_columns", ()) if c != lbl_col
+                            c for c in pld.raw_metadata.get("numeric_columns", ()) if c not in exclude_cols
                         ]
                     )
                     if feat_cols:
                         extra_raw = dict(pld.raw_metadata)
-                        if lbl_col and lbl_col in df.columns:
+                        if lbl_col:
+                            if lbl_col not in df.columns:
+                                raise InterpretationError(f"Declared label column {lbl_col!r} not found in {entry.relative_path}")
                             extra_raw["labels"] = df[lbl_col].tolist()
+                        ext_ids = {}
+                        for id_f, col_k in id_cols.items():
+                            if col_k and col_k in df.columns:
+                                ext_ids[id_f] = [str(x) for x in df[col_k].tolist()]
+                        if ext_ids:
+                            extra_raw["extracted_identities"] = ext_ids
                         pld = _dc_replace(
                             pld,
                             data=df[feat_cols].to_numpy(dtype=np.float64),

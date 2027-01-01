@@ -25,13 +25,23 @@ class InterpreterLimits(BaseModel):
     max_nodes: int = PydField(default=512, ge=1)
     max_references: int = PydField(default=256, ge=1)
     max_array_bytes: int = PydField(default=512 * 1024 * 1024, ge=1024)
+    max_total_bytes: int = PydField(default=1024 * 1024 * 1024, ge=1024)
 
 
 @dataclass
 class _TraversalState:
     nodes_visited: int = 0
     refs_followed: int = 0
+    total_bytes: int = 0
     active_h5_ids: set[Any] = field(default_factory=set)
+
+    def step_bytes(self, nbytes: int, limits: InterpreterLimits, path: str, file_path: str) -> None:
+        self.total_bytes += int(nbytes)
+        if self.total_bytes > limits.max_total_bytes:
+            raise InterpretationError(
+                f"Exceeded max_total_bytes ({limits.max_total_bytes}) at {path!r}",
+                context={"file": file_path, "path": path, "total_bytes": self.total_bytes},
+            )
 
     def step_node(self, limits: InterpreterLimits, path: str, file_path: str) -> None:
         self.nodes_visited += 1
@@ -245,6 +255,7 @@ class MatInterpreter:
                     f"Array at {cur_path!r} ({val.nbytes} bytes) exceeds max_array_bytes ({limits.max_array_bytes})",
                     context={"file": fpath, "path": cur_path, "nbytes": int(val.nbytes)},
                 )
+            state.step_bytes(val.nbytes, limits, cur_path, fpath)
             if val.dtype == object:
                 flat = val.reshape(-1, order="F")
                 if flat.size == 1 and isinstance(flat[0], mat_struct):
@@ -384,6 +395,7 @@ class MatInterpreter:
                     f"HDF5 dataset at {cur_path!r} ({node.nbytes} bytes) exceeds max_array_bytes ({limits.max_array_bytes})",
                     context={"file": fpath, "path": cur_path, "nbytes": int(node.nbytes)},
                 )
+            state.step_bytes(node.nbytes, limits, cur_path, fpath)
             arr = np.asarray(node)
             if h5py.check_ref_dtype(node.dtype) is not None or (
                 arr.dtype == object and arr.size > 0 and isinstance(arr.reshape(-1)[0], h5py.Reference)

@@ -180,7 +180,7 @@ def test_preprocessing_history_and_end_to_end_canonical_normalization(tmp_path: 
         PreprocessingHistorySection(filtered=True, notch_applied=False, referenced="average"),
         sfreq=Field.known(128.0),
     )
-    assert ps_known.bandpass_status == OperationStatus.PERFORMED
+    assert ps_known.bandpass_status == OperationStatus.UNKNOWN
     assert ps_known.notch_status == OperationStatus.NOT_PERFORMED
     assert ps_known.reference_scheme == "average"
 
@@ -232,7 +232,7 @@ def test_preprocessing_history_and_end_to_end_canonical_normalization(tmp_path: 
     assert all(s.subject_id.value == "sub-01" for s in ds.samples)
     assert ds.labels.tolist() == [0, 0, 1, 1]
     assert np.array_equal(ds.metadata["continuous_ratings"]["valence"], np.array([2.0, 4.5, 6.0, 8.0]))
-    assert ds.preprocessing_state.bandpass_status == OperationStatus.PERFORMED
+    assert ds.preprocessing_state.bandpass_status == OperationStatus.UNKNOWN
     assert ds.provenance.transformation_history == ("resolve_metadata_and_labels", "normalize_to_eeg_dataset")
 
     # Downstream intelligence engine compatibility check

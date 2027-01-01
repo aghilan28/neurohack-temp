@@ -293,6 +293,23 @@ class NeuroVisionPipeline:
             json.dumps(serialize_config(config), indent=2), encoding="utf-8"
         )
         (run_dir / "splits" / "split_manifest.json").write_text(plan.manifest.to_json(), encoding="utf-8")
+        from emolab.splits.grouping import resolve_groups
+        from emolab.splits.leakage import run_leakage_checks
+
+        grp_res = resolve_groups(split_ds, plan.manifest.enforced_disjoint_keys)
+        leakage_reports = [
+            {
+                "fold_id": b.fold_id,
+                **run_leakage_checks(split_ds, b, grp_res, ledger=ledger, raise_on_violation=False).model_dump(mode="json"),
+            }
+            for b in plan.manifest.folds
+        ]
+        (run_dir / "splits" / "leakage_report.json").write_text(
+            json.dumps(leakage_reports, indent=2), encoding="utf-8"
+        )
+        (run_dir / "splits" / "fit_ledger.json").write_text(
+            json.dumps([e.model_dump(mode="json") for e in ledger.entries], indent=2), encoding="utf-8"
+        )
         prep_payload = {
             "dataset_id": split_ds.identity.dataset_id,
             "dataset_fingerprint": plan.manifest.dataset_fingerprint,
