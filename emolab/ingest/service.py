@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
@@ -278,11 +279,17 @@ class IngestionService:
             profile = inspect_dataset(candidates[0].path, mode=InspectionMode.STRUCTURAL, registry=self.readers)
             rdr_id, adp_id, rep_det = "", "", None
             total_files = len(candidates)
-            for f_idx, cand in enumerate(candidates, start=1):
+            eff_workers = (
+                min(int(config.evaluation.workers), os.cpu_count() or 1, total_files)
+                if config is not None and total_files > 1
+                else 1
+            )
+
+            def _load_and_prep(item: tuple[int, Any]) -> tuple[int, EEGDataset, str, str, Any]:
+                f_idx, cand = item
                 _logger.info("[%d/%d] Ingesting %s", f_idx, total_files, Path(cand.path).name)
                 ds_i, _, r_i, a_i, rd_i = _ingest_one(cand.path, role=cand.role)
                 if ds_i.representation_type == RepresentationType.CONTINUOUS_EEG and config is not None:
-                    # ACC-06: preprocess continuous recording (units, bandpass, notch, reference, resample) BEFORE windowing
                     if config.preprocessing.band_hz or config.preprocessing.notch_hz or config.preprocessing.reference or config.preprocessing.resample_hz or config.signal.units:
                         from emolab.prep import PreprocessingEngine, PreprocessingProfile
 
@@ -294,6 +301,18 @@ class IngestionService:
                             target_unit=config.signal.units,
                             target_sfreq=config.preprocessing.resample_hz,
                         ).dataset
+                return f_idx, ds_i, r_i, a_i, rd_i
+
+            if eff_workers > 1:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+                    loaded = list(pool.map(_load_and_prep, enumerate(candidates, start=1)))
+                loaded.sort(key=lambda t: t[0])
+            else:
+                loaded = [_load_and_prep((fi, cand)) for fi, cand in enumerate(candidates, start=1)]
+
+            for (f_idx, ds_i, r_i, a_i, rd_i), cand in zip(loaded, candidates):
                 if not rdr_id:
                     rdr_id, adp_id, rep_det = r_i, a_i, rd_i
                 prefix = f"f{f_idx - 1}_{Path(cand.path).stem}::"

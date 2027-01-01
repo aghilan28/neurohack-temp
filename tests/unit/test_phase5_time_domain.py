@@ -24,7 +24,7 @@ def test_time_domain_known_values_and_naming():
     # Simple ramp [0, 1, 2, 3, 4] -> mean=2.0, var=2.0, rms=sqrt(6)
     x = np.array([[[0.0, 1.0, 2.0, 3.0, 4.0]]])
     ds = _make_epoched(x)
-    res = TimeDomainExtractor().extract(ds, {"features": ["mean", "var", "rms", "hjorth_activity"]})
+    res = TimeDomainExtractor().extract(ds, {"features": ["mean", "var", "rms", "hjorth_activity"], "drop_redundant": False})
     assert res.matrix.shape == (1, 4)
     assert res.feature_names == ("C0__time__mean", "C0__time__var", "C0__time__rms", "C0__time__hjorth_activity")
     assert res.matrix[0, 0] == pytest.approx(2.0)
@@ -36,7 +36,7 @@ def test_time_domain_known_values_and_naming():
 def test_time_domain_constant_signal_and_short_signal():
     # Constant signal -> skew, kurtosis, hjorth_mobility/complexity are NaN (not silently zeroed)
     const = np.ones((1, 1, 10), dtype=np.float64) * 5.0
-    res = TimeDomainExtractor().extract(_make_epoched(const), {"features": ["mean", "skew", "hjorth_mobility"]})
+    res = TimeDomainExtractor().extract(_make_epoched(const), {"features": ["mean", "skew", "hjorth_mobility"], "drop_redundant": False})
     assert res.matrix[0, 0] == pytest.approx(5.0)
     assert np.isnan(res.matrix[0, 1])
     assert np.isnan(res.matrix[0, 2])

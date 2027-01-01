@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace as _dc_replace
 from typing import Any, Optional
+
+import numpy as np
 
 from emolab.config import EmolabConfig, get_logger
 from emolab.contracts import EEGDataset, RepresentationType
@@ -12,8 +15,9 @@ from .asymmetry import HemisphericAsymmetryExtractor
 from .base import ExtractedFeatures, FeatureExtractorRegistry, FeatureValidationResult
 from .covariance import CovarianceConfig, CovarianceExtractor, CovarianceResult
 from .exceptions import FeatureExtractionError
-from .frequency_domain import FrequencyDomainExtractor
+from .frequency_domain import FrequencyDomainExtractor, PSDConfig
 from .matrix import build_feature_dataset
+from .psd_cache import compute_psd_cache
 from .spectral_ratios import SpectralRatioExtractor
 from .tensor import TensorConfig, TensorPreparer, TensorResult
 from .time_domain import TimeDomainExtractor
@@ -21,11 +25,44 @@ from .validation import validate_feature_dataset
 
 _logger = get_logger(__name__)
 
+_ANALYTIC_DUPLICATE_GROUPS: tuple[tuple[frozenset[str], str], ...] = (
+    (frozenset({"abs_power", "de"}), "de = 1.151293*log10_power + const (exact affine copy)"),
+    (frozenset({"rbp", "de"}), "rbp includes log10 abs_power which is an exact affine copy of de"),
+    (frozenset({"log_power", "de"}), "de = 1.151293*log10_power + const (exact affine copy)"),
+    (frozenset({"rel_power", "abs_power"}), "rel_power = abs_power - log(total_power) (near-collinear)"),
+    (frozenset({"ratios", "abs_power"}), "ratio_b1_b2 = logP_b1 - logP_b2 (exact linear combination)"),
+    (frozenset({"ratios", "rbp"}), "ratios are exact log-differences of rbp band powers"),
+    (frozenset({"dasm", "abs_power"}), "dasm = logP_right - logP_left (exact linear combination)"),
+    (frozenset({"dasm", "rbp"}), "dasm is an exact linear combination of rbp band powers"),
+)
+
+
+def assert_no_analytic_duplicates(families: tuple[str, ...]) -> None:
+    """Fail loudly when mathematically redundant feature families are requested together (ACC2-02)."""
+    fam_set = set(families)
+    for group, why in _ANALYTIC_DUPLICATE_GROUPS:
+        present = group & fam_set
+        if len(present) > 1:
+            raise FeatureExtractionError(f"Redundant feature families {sorted(present)}: {why}")
+
+
+def _subset_dataset_slice(dataset: EEGDataset, lo: int, hi: int) -> EEGDataset:
+    sl = slice(lo, hi)
+    return _dc_replace(
+        dataset,
+        data=dataset.data[sl],
+        samples=dataset.samples[sl] if dataset.samples else (),
+        windows=dataset.windows[sl] if dataset.windows else (),
+        labels=dataset.labels[sl] if dataset.labels is not None else None,
+    )
+
 
 def _filter_extracted_by_families(ef: ExtractedFeatures, families: tuple[str, ...]) -> ExtractedFeatures:
     """Filter ExtractedFeatures columns structurally using ``ef.families`` (ACC-07)."""
     fam_set = set(families)
-    # Allow 'rbp' alias to match 'log_power' and 'rel_power' as well
+    # Allow 'rbp' alias to match 'log_power' (clean non-redundant band power)
+    if "rbp" in fam_set:
+        fam_set |= {"log_power"}
     if "log_power" in fam_set or "rel_power" in fam_set:
         fam_set |= {"rbp"}
     if ef.families and len(ef.families) == len(ef.feature_names):
@@ -75,16 +112,19 @@ class FeatureEngine:
         extractor_ids: tuple[str, ...] = ("time_domain", "frequency_domain"),
         config: Optional[EmolabConfig] = None,
         extractor_configs: Optional[dict[str, dict[str, Any]]] = None,
+        chunk_windows: int = 2048,
     ) -> tuple[EEGDataset, FeatureValidationResult]:
-        """Path A: Extract tabular features or validate pre-extracted features."""
+        """Path A: Extract tabular features or validate pre-extracted features (chunked for bounded RAM)."""
         if dataset.representation_type == RepresentationType.PRE_EXTRACTED_FEATURES:
             return dataset, validate_feature_dataset(dataset)
 
-        ext_cfgs = dict(extractor_configs or {})
+        ext_cfgs = {k: dict(v) for k, v in (extractor_configs or {}).items()}
         eff_extractors = list(extractor_ids)
         selected_families: Optional[tuple[str, ...]] = None
         if config is not None:
             selected_families = config.features.families
+            if not getattr(config.features, "allow_redundant_families", False):
+                assert_no_analytic_duplicates(selected_families)
             time_fams = {"hjorth", "moments"}
             freq_fams = {"rbp", "log_power", "rel_power", "de", "spec_ent"}
             asym_fams = {"dasm", "rasm"}
@@ -103,19 +143,72 @@ class FeatureEngine:
             if "time_domain" not in ext_cfgs:
                 ext_cfgs["time_domain"] = dict(config.features.time)
             if "frequency_domain" not in ext_cfgs:
-                ext_cfgs["frequency_domain"] = {"bands_hz": config.features.bands_hz, **config.features.freq}
+                freq_cfg = {"bands_hz": config.features.bands_hz, **config.features.freq}
+                if "power_representation" not in freq_cfg:
+                    has_de = "de" in selected_families
+                    has_pow = any(f in {"rbp", "log_power", "rel_power"} for f in selected_families)
+                    if has_de and not has_pow:
+                        freq_cfg["power_representation"] = "de"
+                    elif has_pow and not has_de:
+                        freq_cfg["power_representation"] = "log_power"
+                ext_cfgs["frequency_domain"] = freq_cfg
             if "hemispheric_asymmetry" not in ext_cfgs:
                 ext_cfgs["hemispheric_asymmetry"] = {"bands_hz": config.features.bands_hz}
             if "spectral_ratios" not in ext_cfgs:
                 ext_cfgs["spectral_ratios"] = {"bands_hz": config.features.bands_hz}
 
-        outputs: list[ExtractedFeatures] = []
-        for eid in eff_extractors:
-            ext = self.registry.get(eid)
-            ef = ext.extract(dataset, ext_cfgs.get(eid))
-            if selected_families is not None:
-                ef = _filter_extracted_by_families(ef, selected_families)
-            outputs.append(ef)
+        spectral_eids = {"frequency_domain", "hemispheric_asymmetry", "spectral_ratios"}
+        use_shared_psd = (
+            any(eid in spectral_eids for eid in eff_extractors)
+            and dataset.sampling_frequency.value is not None
+            and dataset.data.shape[-1] >= 4
+        )
+
+        def _run_chunk(sub_ds: EEGDataset) -> list[ExtractedFeatures]:
+            chunk_cfgs = {eid: dict(ext_cfgs.get(eid, {})) for eid in eff_extractors}
+            if use_shared_psd:
+                arr = np.asarray(sub_ds.data, dtype=np.float64)
+                if sub_ds.representation_type == RepresentationType.CONTINUOUS_EEG:
+                    arr = arr[None, :, :]
+                psd_raw = chunk_cfgs.get("frequency_domain", {}).get("psd", {})
+                psd_cfg = PSDConfig.model_validate(psd_raw)
+                nperseg = min(psd_cfg.nperseg or min(256, arr.shape[-1]), arr.shape[-1])
+                noverlap = psd_cfg.noverlap if psd_cfg.noverlap is not None else nperseg // 2
+                if nperseg >= 4 and noverlap < nperseg:
+                    cache = compute_psd_cache(arr, float(sub_ds.sampling_frequency.value), psd_cfg)
+                    for eid in eff_extractors:
+                        if eid in spectral_eids:
+                            chunk_cfgs[eid]["_psd_cache"] = cache
+            chunk_outs: list[ExtractedFeatures] = []
+            for eid in eff_extractors:
+                ext = self.registry.get(eid)
+                ef = ext.extract(sub_ds, chunk_cfgs.get(eid))
+                if selected_families is not None:
+                    ef = _filter_extracted_by_families(ef, selected_families)
+                chunk_outs.append(ef)
+            return chunk_outs
+
+        n_ep = dataset.data.shape[0] if dataset.representation_type == RepresentationType.EPOCHED_EEG else 1
+        if dataset.representation_type == RepresentationType.EPOCHED_EEG and chunk_windows > 0 and n_ep > chunk_windows:
+            per_ext_chunks: list[list[ExtractedFeatures]] = [[] for _ in eff_extractors]
+            for lo in range(0, n_ep, chunk_windows):
+                hi = min(lo + chunk_windows, n_ep)
+                sub_ds = _subset_dataset_slice(dataset, lo, hi)
+                for idx, ef in enumerate(_run_chunk(sub_ds)):
+                    per_ext_chunks[idx].append(ef)
+            outputs = [
+                ExtractedFeatures(
+                    extractor_id=chunks[0].extractor_id,
+                    matrix=np.vstack([c.matrix for c in chunks]),
+                    feature_names=chunks[0].feature_names,
+                    families=chunks[0].families,
+                    params=chunks[0].params,
+                    learns_from_data=chunks[0].learns_from_data,
+                )
+                for chunks in per_ext_chunks
+            ]
+        else:
+            outputs = _run_chunk(dataset)
 
         cfg_fp = config_fingerprint(config) if config else ""
         feat_ds = build_feature_dataset(dataset, tuple(outputs), config_fingerprint_hex=cfg_fp)

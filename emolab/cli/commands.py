@@ -67,6 +67,8 @@ def cmd_run(
 ) -> dict:
     cfg = load_config(config_path, require_dataset_path=True)
     mapping = _mapping_from_config(cfg)
+    dataset_override = None
+    validation_ev = None
     if profile_path is not None:
         adapt_res = IngestionService().ingest_with_profile(
             cfg.dataset.path,
@@ -74,24 +76,34 @@ def cmd_run(
             config=cfg,
             mapping=mapping,
         )
-        res = NeuroVisionPipeline().run(
+        dataset_override = adapt_res.normalization.dataset
+        validation_ev = adapt_res.validation_evidence
+
+    pipe = NeuroVisionPipeline()
+    if cfg.evaluation.required_protocols:
+        mat = pipe.run_protocol_matrix(
             cfg,
-            dataset=adapt_res.normalization.dataset,
-            run_id=run_id,
-            selection=selection,
-            selection_metric=selection_metric,
-            validation_evidence=adapt_res.validation_evidence,
-            strict_budget=strict_budget,
+            dataset=dataset_override,
+            protocols=cfg.evaluation.required_protocols,
         )
-    else:
-        res = NeuroVisionPipeline().run(
-            cfg,
-            mapping=mapping,
-            run_id=run_id,
-            selection=selection,
-            selection_metric=selection_metric,
-            strict_budget=strict_budget,
-        )
+        if cfg.evaluation.claim_gate == "strict" and not mat["claim_gate"]["passed"]:
+            from emolab.splits.exceptions import ClaimGovernanceError
+
+            raise ClaimGovernanceError(
+                f"Headline protocol failed strict claim_gate: {mat['claim_gate'].get('reason', 'stimulus_confounded')}"
+            )
+        return mat
+
+    res = pipe.run(
+        cfg,
+        dataset=dataset_override,
+        mapping=None if dataset_override is not None else mapping,
+        run_id=run_id,
+        selection=selection,
+        selection_metric=selection_metric,
+        validation_evidence=validation_ev,
+        strict_budget=strict_budget,
+    )
     ev = res.evaluation_summary
     headline_bacc = ev.headline_balanced_accuracy if ev.pooled_is_oof else ev.mean_fold_balanced_accuracy
     headline_src = ev.headline_unit if ev.pooled_is_oof else "mean_fold"

@@ -23,14 +23,14 @@ def test_frequency_domain_sinusoid_peak_and_de():
         sampling_frequency=Field.known(sfreq),
         channels=(ChannelMeta(index=0, original_label="Oz"),),
     )
-    res = FrequencyDomainExtractor().extract(ds)
+    res = FrequencyDomainExtractor().extract(ds, {"de_mode": "broadband"})
     name_to_idx = {n: i for i, n in enumerate(res.feature_names)}
     assert res.matrix[0, name_to_idx["Oz__freq__peak_freq"]] == pytest.approx(10.0, abs=1.5)
     # Alpha relative power should dominate
     assert res.matrix[0, name_to_idx["Oz__freq__rel_power__alpha"]] > 0.85
 
     expected_de = 0.5 * math.log(2.0 * math.pi * math.e * float(np.var(sig)))
-    assert res.matrix[0, name_to_idx["Oz__freq__differential_entropy"]] == pytest.approx(expected_de, rel=1e-6)
+    assert res.matrix[0, name_to_idx["Oz__freq__de_broadband"]] == pytest.approx(expected_de, rel=1e-6)
 
 
 def test_frequency_domain_nyquist_and_constant_signal():

@@ -99,23 +99,28 @@ class HemisphericAsymmetryExtractor(BaseFeatureExtractor):
             raise FeatureExtractionError(f"Signal length {n_samp} too short for asymmetry PSD (need >= 4)")
         noverlap = psd_cfg.noverlap if psd_cfg.noverlap is not None else nperseg // 2
         log_eps = float(cfg.get("log_eps", 1e-12))
+        psd_cache = cfg.get("_psd_cache")
 
         sel_idx = sorted({idx for _, li, ri in pairs for idx in (li, ri)})
         idx_map = {orig_i: k for k, orig_i in enumerate(sel_idx)}
-        sub_arr = arr[:, sel_idx, :]
 
         with np.errstate(all="ignore"):
-            freqs, psd = welch(
-                sub_arr,
-                fs=sfreq,
-                window=psd_cfg.window,
-                nperseg=nperseg,
-                noverlap=noverlap,
-                nfft=psd_cfg.nfft,
-                detrend=psd_cfg.detrend,
-                scaling=psd_cfg.scaling,
-                axis=-1,
-            )
+            if psd_cache is not None:
+                freqs = psd_cache.freqs
+                psd = psd_cache.psd[:, sel_idx, :]
+            else:
+                sub_arr = arr[:, sel_idx, :]
+                freqs, psd = welch(
+                    sub_arr,
+                    fs=sfreq,
+                    window=psd_cfg.window,
+                    nperseg=nperseg,
+                    noverlap=noverlap,
+                    nfft=psd_cfg.nfft,
+                    detrend=psd_cfg.detrend,
+                    scaling=psd_cfg.scaling,
+                    axis=-1,
+                )
             log_bp: dict[str, np.ndarray] = {}
             for bname, (lo, hi) in bands.items():
                 bmask = (freqs >= lo) & (freqs <= hi)

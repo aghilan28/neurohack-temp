@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .aggregation import AggregatedResult, aggregate_oof
+from .aggregation import AggregatedResult, TrialFeatureAggregationResult, aggregate_features, aggregate_oof
 from .contracts import FoldEvaluationRecord, ModelEvaluationBundle
 from .engine import EvaluationEngine, EvaluationSummary
 from .exceptions import (
@@ -26,6 +26,8 @@ from .statistics import (
 
 __all__ = [
     "AggregatedResult",
+    "TrialFeatureAggregationResult",
+    "aggregate_features",
     "BootstrapCIResult",
     "ClassificationMetrics",
     "ErrorAnalysisReport",

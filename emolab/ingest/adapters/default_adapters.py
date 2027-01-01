@@ -168,7 +168,7 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
                 evs = sorted(src_p.parent.glob("*_events.tsv"))
                 ev_cand = evs[0] if len(evs) == 1 else ev_cand
             lbl_col = mapping.label_field or (config.labels.target_field if config else None)
-            if ev_cand.exists() and (lbl_col or mapping.label_mapping):
+            if ev_cand != src_p and ev_cand.name.endswith("_events.tsv") and ev_cand.exists() and (lbl_col or mapping.label_mapping):
                 ev_df = pd.read_csv(ev_cand, sep="\t")
                 col = lbl_col if (lbl_col and lbl_col in ev_df.columns) else ("trial_type" if "trial_type" in ev_df.columns else None)
                 if col and "onset" in ev_df.columns and "duration" in ev_df.columns:

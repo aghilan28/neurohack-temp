@@ -149,6 +149,17 @@ class PreprocessingEngine:
                         cur_units = Field.declared(u_res.target_unit, source="unit_conversion")
                         _add_step("unit_conversion", {"from": u_res.source_unit, "to": u_res.target_unit, "factor": u_res.scale_factor})
 
+            eff_target_sfreq = target_sfreq or (prep_cfg.resample_hz if prep_cfg else None)
+            filter_after_resample = bool(prep_cfg.filter_after_resample) if prep_cfg else False
+
+            if filter_after_resample and eff_target_sfreq is not None:
+                rs_res = apply_resampling(cur_data, dataset.representation_type, cur_sfreq, target_sfreq=eff_target_sfreq)
+                if rs_res.resampled:
+                    cur_data = rs_res.data
+                    cur_sfreq = Field.declared(rs_res.target_sfreq, source="resampling")
+                    resamp_st = OperationStatus.PERFORMED
+                    _add_step("resample", {"target_sfreq": rs_res.target_sfreq}, rs_res.original_sfreq, rs_res.target_sfreq)
+
             if prep_cfg and prep_cfg.band_hz is not None and bp_st != OperationStatus.PERFORMED:
                 _logger.info("Preprocessing: bandpass %s Hz on shape=%s", prep_cfg.band_hz, cur_data.shape)
                 f_res = apply_filter(
@@ -181,8 +192,7 @@ class PreprocessingEngine:
                 ref_scheme = r_res.scheme
                 _add_step("reference", r_res.params)
 
-            eff_target_sfreq = target_sfreq or (prep_cfg.resample_hz if prep_cfg else None)
-            if eff_target_sfreq is not None:
+            if not filter_after_resample and eff_target_sfreq is not None:
                 rs_res = apply_resampling(cur_data, dataset.representation_type, cur_sfreq, target_sfreq=eff_target_sfreq)
                 if rs_res.resampled:
                     cur_data = rs_res.data

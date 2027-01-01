@@ -146,10 +146,25 @@ class FoldTrainingPipeline:
                     scaler = StandardScaler()
                     tab_tr = scaler.fit_transform(tab_tr)
                 tab_te = scaler.transform(tab_te)
+            if cfg.reduce_dim is not None:
+                from sklearn.decomposition import PCA
+
+                with fold_ctx.guard_indices(
+                    component_name="PCA", operation_category=OperationCategory.LEARNED_TRANSFORM
+                ):
+                    n_comp = max(1, min(int(cfg.reduce_dim), tab_tr.shape[0] - 1, tab_tr.shape[1]))
+                    reducer = PCA(n_components=n_comp, whiten=cfg.whiten, random_state=cfg.seed)
+                    tab_tr = reducer.fit_transform(tab_tr)
+                tab_te = reducer.transform(tab_te)
+            ts_cache = X.get("ts_cache") if isinstance(X, dict) else None
+            ts_ref = ts_cache.log_euclidean_mean(np.asarray(train_idx, dtype=np.int64)) if ts_cache is not None else None
             with fold_ctx.guard_indices(
                 component_name=cfg.model_id, operation_category=OperationCategory.MODEL_FIT
             ):
-                model.fit({"cov": cov_all[train_idx], "tab": tab_tr}, y[train_idx])
+                if ts_ref is not None:
+                    model.fit({"cov": cov_all[train_idx], "tab": tab_tr}, y[train_idx], ts_ref=ts_ref)
+                else:
+                    model.fit({"cov": cov_all[train_idx], "tab": tab_tr}, y[train_idx])
             X_te = {"cov": cov_all[test_idx], "tab": tab_te}
         elif representation == "tensor":
             dl_cfg = DLTrainingConfig(

@@ -43,13 +43,13 @@ def test_preprocessing_engine_all_three_paths():
     ep_ds = EEGDataset(
         identity=DatasetIdentity(dataset_id="synth_ep", dataset_version="v1"),
         representation_type=RepresentationType.EPOCHED_EEG,
-        data=rng.standard_normal((4, 3, 128)),
+        data=rng.standard_normal((4, 3, 1280)),
         axes=("trials", "channels", "time"),
         sampling_frequency=Field.known(256.0),
     )
     res_e = eng.run(ep_ds, cfg)
     assert res_e.dataset.representation_type == RepresentationType.EPOCHED_EEG
-    assert res_e.dataset.data.shape == (4, 3, 128)
+    assert res_e.dataset.data.shape == (4, 3, 1280)
 
     # 3. Pre-extracted features -> validate -> feature QC (raw ops skipped)
     feat_ds = EEGDataset(

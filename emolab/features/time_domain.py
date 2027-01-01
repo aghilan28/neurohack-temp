@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any, Optional
 
 import numpy as np
-from scipy.stats import kurtosis, skew
 
 from emolab.contracts import EEGDataset, RepresentationType
 
@@ -88,6 +87,8 @@ class TimeDomainExtractor(BaseFeatureExtractor):
             arr = arr[None, :, :]  # (1, C, T)
 
         n_ep, n_ch, n_samp = arr.shape
+        if n_samp < 3 and any(f.startswith("hjorth_") for f in feats):
+            raise FeatureExtractionError(f"Signal length {n_samp} too short for Hjorth features (need >= 3)")
         ch_names = _channel_labels(dataset, n_ch)
         col_names = tuple(f"{ch}__time__{f}" for ch in ch_names for f in feats)
         col_families = tuple(
@@ -115,9 +116,29 @@ class TimeDomainExtractor(BaseFeatureExtractor):
                 elif f == "rms":
                     cols.append(np.sqrt(np.mean(arr * arr, axis=-1)))
                 elif f == "skew":
-                    cols.append(np.where(std_v > 0.0, skew(arr, axis=-1, bias=False), np.nan))
+                    if n_samp < 3:
+                        cols.append(np.full((n_ep, n_ch), np.nan, dtype=np.float64))
+                    else:
+                        d = arr - mean_v[..., None]
+                        m2 = np.mean(d * d, axis=-1)
+                        m3 = np.mean(d * d * d, axis=-1)
+                        del d
+                        g1 = m3 / np.power(m2, 1.5)
+                        bias_corr = np.sqrt(n_samp * (n_samp - 1.0)) / (n_samp - 2.0)
+                        cols.append(np.where(std_v > 0.0, bias_corr * g1, np.nan))
                 elif f == "kurtosis":
-                    cols.append(np.where(std_v > 0.0, kurtosis(arr, axis=-1, bias=False), np.nan))
+                    if n_samp < 4:
+                        cols.append(np.full((n_ep, n_ch), np.nan, dtype=np.float64))
+                    else:
+                        d = arr - mean_v[..., None]
+                        d2 = d * d
+                        del d
+                        m2 = np.mean(d2, axis=-1)
+                        m4 = np.mean(d2 * d2, axis=-1)
+                        del d2
+                        g2_biased = (m4 / (m2 * m2)) - 3.0
+                        k_corr = ((n_samp - 1.0) / ((n_samp - 2.0) * (n_samp - 3.0))) * ((n_samp + 1.0) * g2_biased + 6.0)
+                        cols.append(np.where(std_v > 0.0, k_corr, np.nan))
                 elif f == "zcr":
                     if n_samp < 2:
                         cols.append(np.full((n_ep, n_ch), np.nan, dtype=np.float64))

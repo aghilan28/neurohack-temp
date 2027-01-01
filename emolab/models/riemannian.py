@@ -18,24 +18,27 @@ _EIG_FLOOR = 1e-12
 
 
 def validate_spd_batch(X: np.ndarray, *, atol: float = 1e-10) -> np.ndarray:
-    """Validate ``(N, C, C)`` symmetric positive-definite matrices."""
+    """Validate ``(N, C, C)`` symmetric positive-definite matrices (batched PERF-06)."""
     if not isinstance(X, np.ndarray) or X.ndim != 3 or X.shape[0] == 0 or X.shape[1] != X.shape[2]:
         raise RiemannianNumericalError(
             f"Expected (N, C, C) covariance tensor, got shape {getattr(X, 'shape', None)}"
         )
-    for i in range(X.shape[0]):
-        m = X[i]
-        if not np.isfinite(m).all():
-            raise RiemannianNumericalError(f"Covariance matrix at index {i} contains NaN or Inf")
-        if not np.allclose(m, m.T, atol=atol):
-            raise RiemannianNumericalError(f"Covariance matrix at index {i} is not symmetric")
-        eigvals = np.linalg.eigvalsh(0.5 * (m + m.T))
-        max_ev = float(np.max(eigvals))
-        pos_tol = max(1e-18, 1e-12 * max(0.0, max_ev))
-        if np.min(eigvals) <= pos_tol or max_ev <= 0.0:
-            raise RiemannianNumericalError(
-                f"Covariance matrix at index {i} is not strictly positive definite (min_eig={np.min(eigvals):.3e})"
-            )
+    finite_bad = np.flatnonzero(~np.isfinite(X).all(axis=(1, 2)))
+    if finite_bad.size:
+        raise RiemannianNumericalError(f"Covariance matrix at index {int(finite_bad[0])} contains NaN or Inf")
+    sym_bad = np.flatnonzero(np.abs(X - X.transpose(0, 2, 1)).max(axis=(1, 2)) > atol)
+    if sym_bad.size:
+        raise RiemannianNumericalError(f"Covariance matrix at index {int(sym_bad[0])} is not symmetric")
+    eigvals = np.linalg.eigvalsh(0.5 * (X + X.transpose(0, 2, 1)))
+    min_ev = eigvals[:, 0]
+    max_ev = eigvals[:, -1]
+    pos_tol = np.maximum(1e-18, 1e-12 * np.maximum(0.0, max_ev))
+    spd_bad = np.flatnonzero((min_ev <= pos_tol) | (max_ev <= 0.0))
+    if spd_bad.size:
+        i = int(spd_bad[0])
+        raise RiemannianNumericalError(
+            f"Covariance matrix at index {i} is not strictly positive definite (min_eig={float(min_ev[i]):.3e})"
+        )
     return X
 
 
@@ -57,8 +60,37 @@ def _inv_sqrt_spd(mat: np.ndarray) -> np.ndarray:
 
 
 def _log_euclidean_mean(mats: np.ndarray) -> np.ndarray:
-    logs = np.mean([_logm_spd(m) for m in mats], axis=0)
-    return _expm_sym(logs)
+    vals, vecs = np.linalg.eigh(0.5 * (mats + mats.transpose(0, 2, 1)))
+    vals = np.maximum(vals, _EIG_FLOOR)
+    logs = (vecs * np.log(vals)[:, None, :]) @ vecs.transpose(0, 2, 1)
+    return _expm_sym(np.mean(logs, axis=0))
+
+
+class TangentSpaceCache:
+    """Fold-independent eigendecomposition of every covariance, computed once (PERF-05)."""
+
+    def __init__(self, covs: np.ndarray) -> None:
+        sym = 0.5 * (covs + covs.transpose(0, 2, 1))
+        vals, vecs = np.linalg.eigh(sym)
+        vals = np.maximum(vals, _EIG_FLOOR)
+        self.logs = (vecs * np.log(vals)[:, None, :]) @ vecs.transpose(0, 2, 1)
+
+    def log_euclidean_mean(self, idx: np.ndarray) -> np.ndarray:
+        ml = np.mean(self.logs[idx], axis=0)
+        return _expm_sym(ml)
+
+
+def per_subject_recenter(covs: np.ndarray, subject_ids: np.ndarray | tuple[str, ...]) -> np.ndarray:
+    """Within-subject Riemannian recentring: ``M_s^{-1/2} C M_s^{-1/2}`` (ACC2-01)."""
+    subj_arr = np.asarray(subject_ids, dtype=object)
+    if subj_arr.shape[0] != covs.shape[0]:
+        raise RiemannianNumericalError(f"subject_ids length ({subj_arr.shape[0]}) != covs ({covs.shape[0]})")
+    out = np.empty_like(covs, dtype=np.float64)
+    for sid in dict.fromkeys(subject_ids):
+        mask = subj_arr == sid
+        inv_sqrt = _inv_sqrt_spd(_log_euclidean_mean(covs[mask]))
+        out[mask] = inv_sqrt @ covs[mask] @ inv_sqrt
+    return out
 
 
 def _airm_distance(A: np.ndarray, B: np.ndarray) -> float:
@@ -153,10 +185,20 @@ class RiemannianTangentSpaceModel(BaseEmotionModel):
         description="Riemannian Tangent Space + Logistic Regression (internal NumPy/SciPy SPD)",
     )
 
-    def __init__(self, C: float = 1.0, max_iter: int = 1000, random_state: int = 42, **params: Any) -> None:
-        super().__init__(C=C, max_iter=max_iter, random_state=random_state, **params)
+    def __init__(
+        self,
+        C: float = 1.0,
+        max_iter: int = 1000,
+        tol: float = 1e-4,
+        solver: str = "lbfgs",
+        random_state: int = 42,
+        **params: Any,
+    ) -> None:
+        super().__init__(C=C, max_iter=max_iter, tol=tol, solver=solver, random_state=random_state, **params)
         self._ref: Optional[np.ndarray] = None
-        self._clf = LogisticRegression(C=C, max_iter=max_iter, class_weight="balanced", random_state=random_state)
+        self._clf = LogisticRegression(
+            C=C, max_iter=max_iter, tol=tol, solver=solver, class_weight="balanced", random_state=random_state
+        )
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "RiemannianTangentSpaceModel":
         validate_spd_batch(X)
@@ -193,7 +235,7 @@ class RiemannianTangentSpaceModel(BaseEmotionModel):
 
 
 class TangentSpaceFusionModel(BaseEmotionModel):
-    """Fuses Riemannian tangent-space features with standardized tabular EEG features (ACC-08)."""
+    """Fuses Riemannian tangent-space features with standardized tabular EEG features (ACC2-01)."""
 
     spec = ModelSpec(
         model_id="L8_TS_FUSION",
@@ -204,10 +246,35 @@ class TangentSpaceFusionModel(BaseEmotionModel):
         description="Riemannian Tangent Space + Tabular Log-Band-Power Fusion + Logistic Regression",
     )
 
-    def __init__(self, C: float = 0.1, max_iter: int = 5000, random_state: int = 42, **params: Any) -> None:
-        super().__init__(C=C, max_iter=max_iter, random_state=random_state, **params)
+    def __init__(
+        self,
+        C: float = 0.1,
+        max_iter: int = 5000,
+        tol: float = 1e-3,
+        solver: str = "lbfgs",
+        fusion_mode: str = "late",
+        cov_weight: float = 0.5,
+        random_state: int = 42,
+        **params: Any,
+    ) -> None:
+        if fusion_mode not in {"late", "balanced", "early"}:
+            raise ModelValidationError(f"Unsupported fusion_mode={fusion_mode!r}; expected 'late', 'balanced', or 'early'")
+        super().__init__(
+            C=C, max_iter=max_iter, tol=tol, solver=solver, fusion_mode=fusion_mode, cov_weight=cov_weight,
+            random_state=random_state, **params,
+        )
+        self._fusion_mode = fusion_mode
+        self._cov_weight = float(cov_weight)
         self._ref: Optional[np.ndarray] = None
-        self._clf = LogisticRegression(C=C, max_iter=max_iter, class_weight="balanced", random_state=random_state)
+        self._clf = LogisticRegression(
+            C=C, max_iter=max_iter, tol=tol, solver=solver, class_weight="balanced", random_state=random_state
+        )
+        self._clf_cov = LogisticRegression(
+            C=C, max_iter=max_iter, tol=tol, solver=solver, class_weight="balanced", random_state=random_state
+        )
+        self._clf_tab = LogisticRegression(
+            C=C, max_iter=max_iter, tol=tol, solver=solver, class_weight="balanced", random_state=random_state
+        )
 
     @staticmethod
     def _unpack(X: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -217,26 +284,43 @@ class TangentSpaceFusionModel(BaseEmotionModel):
             return np.asarray(X[0], dtype=np.float64), np.asarray(X[1], dtype=np.float64)
         raise ModelValidationError("L8_TS_FUSION expects {'cov': cov_mats, 'tab': tab_feats} or (cov, tab)")
 
-    def fit(self, X: Any, y: np.ndarray) -> "TangentSpaceFusionModel":
+    def _fuse(self, tang: np.ndarray, tab: np.ndarray) -> np.ndarray:
+        if self._fusion_mode == "balanced":
+            return np.hstack([
+                tang / np.sqrt(max(1, tang.shape[1])),
+                tab / np.sqrt(max(1, tab.shape[1])),
+            ])
+        return np.hstack([tang, tab])
+
+    def fit(self, X: Any, y: np.ndarray, *, ts_ref: Optional[np.ndarray] = None) -> "TangentSpaceFusionModel":
         cov, tab = self._unpack(X)
         validate_spd_batch(cov)
         if cov.shape[0] != tab.shape[0] or len(y) != cov.shape[0]:
             raise ModelValidationError("Mismatch in sample count across covariance, tabular, and y")
         if np.unique(y).size < 2:
             raise ModelValidationError("L8_TS_FUSION requires >= 2 classes")
-        self._ref = _log_euclidean_mean(cov)
-        fused = np.hstack([_tangent_map(cov, self._ref), tab])
-        self._clf.fit(fused, y)
-        self._classes = np.asarray(self._clf.classes_)
+        self._ref = ts_ref if ts_ref is not None else _log_euclidean_mean(cov)
+        tang = _tangent_map(cov, self._ref)
+        if self._fusion_mode == "late":
+            self._clf_cov.fit(tang, y)
+            self._clf_tab.fit(tab, y)
+            self._classes = np.asarray(self._clf_tab.classes_)
+        else:
+            fused = self._fuse(tang, tab)
+            self._clf.fit(fused, y)
+            self._classes = np.asarray(self._clf.classes_)
         self._fitted = True
         return self
 
     def predict(self, X: Any) -> np.ndarray:
         if not self._fitted or self._ref is None:
             raise ModelNotFittedError("L8_TS_FUSION is not fitted")
+        if self._fusion_mode == "late":
+            proba = self.predict_proba(X)
+            return np.asarray(self._classes[np.argmax(proba, axis=1)])
         cov, tab = self._unpack(X)
         validate_spd_batch(cov)
-        fused = np.hstack([_tangent_map(cov, self._ref), tab])
+        fused = self._fuse(_tangent_map(cov, self._ref), tab)
         return np.asarray(self._clf.predict(fused))
 
     def predict_proba(self, X: Any) -> np.ndarray:
@@ -244,5 +328,11 @@ class TangentSpaceFusionModel(BaseEmotionModel):
             raise ModelNotFittedError("L8_TS_FUSION is not fitted")
         cov, tab = self._unpack(X)
         validate_spd_batch(cov)
-        fused = np.hstack([_tangent_map(cov, self._ref), tab])
+        tang = _tangent_map(cov, self._ref)
+        if self._fusion_mode == "late":
+            p_cov = np.asarray(self._clf_cov.predict_proba(tang), dtype=np.float64)
+            p_tab = np.asarray(self._clf_tab.predict_proba(tab), dtype=np.float64)
+            w = self._cov_weight
+            return w * p_cov + (1.0 - w) * p_tab
+        fused = self._fuse(tang, tab)
         return np.asarray(self._clf.predict_proba(fused), dtype=np.float64)

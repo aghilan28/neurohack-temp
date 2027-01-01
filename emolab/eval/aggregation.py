@@ -21,6 +21,64 @@ class AggregatedResult:
     dropped_trials: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class TrialFeatureAggregationResult:
+    X: np.ndarray
+    trial_keys: tuple[str, ...]
+    first_indices: tuple[int, ...]
+    n_windows_per_trial: tuple[int, ...]
+
+
+def aggregate_features(
+    X: np.ndarray,
+    trial_keys: tuple[str, ...],
+    *,
+    reducer: str = "mean_stats",
+    min_windows: int = 1,
+) -> TrialFeatureAggregationResult:
+    """Collapse window-level features to one row per trial before fitting (ACC2-03)."""
+    if reducer not in {"mean_stats", "mean"}:
+        raise ValueError(f"Unsupported feature reducer={reducer!r}; expected 'mean_stats' or 'mean'")
+    arr = np.asarray(X, dtype=np.float64)
+    if arr.ndim != 2:
+        raise ValueError(f"aggregate_features expects 2-D array, got shape {arr.shape}")
+    if len(trial_keys) != arr.shape[0]:
+        raise ValueError(f"trial_keys length ({len(trial_keys)}) != X rows ({arr.shape[0]})")
+
+    by_trial: dict[str, list[int]] = {}
+    for idx, tk in enumerate(trial_keys):
+        by_trial.setdefault(tk, []).append(idx)
+
+    rows: list[np.ndarray] = []
+    out_keys: list[str] = []
+    first_idxs: list[int] = []
+    counts: list[int] = []
+    for tk, idxs in by_trial.items():
+        if len(idxs) < min_windows:
+            continue
+        sub = arr[idxs]
+        m = np.nanmean(sub, axis=0)
+        if reducer == "mean_stats":
+            s = np.nanstd(sub, axis=0)
+            row = np.concatenate([m, s], axis=0)
+        else:
+            row = m
+        rows.append(row)
+        out_keys.append(tk)
+        first_idxs.append(idxs[0])
+        counts.append(len(idxs))
+
+    if not rows:
+        raise ValueError(f"All {len(by_trial)} trials were dropped under min_windows={min_windows}")
+
+    return TrialFeatureAggregationResult(
+        X=np.vstack(rows),
+        trial_keys=tuple(out_keys),
+        first_indices=tuple(first_idxs),
+        n_windows_per_trial=tuple(counts),
+    )
+
+
 def aggregate_oof(
     y_true: np.ndarray,
     y_pred: np.ndarray,

@@ -80,6 +80,7 @@ class PreprocessingConfig(_StrictModel):
     resample_hz: Optional[float] = Field(default=None, gt=0.0)
     qc_enabled: bool = True
     qc: dict[str, Any] = Field(default_factory=dict)
+    filter_after_resample: bool = False
 
     @model_validator(mode="after")
     def _validate_band(self) -> "PreprocessingConfig":
@@ -96,7 +97,8 @@ class SubjectNormConfig(_StrictModel):
 
 
 class FeatureConfig(_StrictModel):
-    families: tuple[str, ...] = ("rbp", "de", "hjorth", "spec_ent", "ratios", "moments")
+    families: tuple[str, ...] = ("rbp", "spec_ent", "hjorth", "moments")
+    allow_redundant_families: bool = False
     bands_hz: dict[str, tuple[float, float]] = Field(
         default_factory=lambda: {
             "delta": (0.5, 4.0),
@@ -136,12 +138,13 @@ class EvaluationConfig(_StrictModel):
     group_key: Optional[str] = None
     n_splits: int = Field(default=5, ge=2)
     seed: int = Field(default=42, ge=0)
-    aggregation_mode: str = "mean_proba"  # none | mean_proba | median_proba | vote
+    aggregation_mode: str = "mean_proba"  # none | mean_proba | median_proba | vote | mean_feature
     aggregation_min_windows: int = Field(default=1, ge=1)
     headline_unit: str = "trial"  # window | trial
     required_protocols: tuple[str, ...] = ()
     claim_gate: str = "standard"  # standard | strict
     p09_stimulus_folds: Optional[int] = Field(default=None, ge=1)
+    workers: int = Field(default=1, ge=1)
 
 
 class ModelConfig(_StrictModel):

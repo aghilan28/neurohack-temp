@@ -52,4 +52,4 @@ def test_feature_matrix_preserves_identities_and_rejects_duplicates():
 
     # Registry check
     reg = create_default_feature_registry()
-    assert reg.list_extractors() == ("frequency_domain", "time_domain")
+    assert reg.list_extractors() == ("frequency_domain", "hemispheric_asymmetry", "spectral_ratios", "time_domain")

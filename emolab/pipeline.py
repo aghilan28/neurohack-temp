@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -151,6 +152,42 @@ class NeuroVisionPipeline:
             )
             prepared_ds = prep_res.dataset
 
+        # ACC2-08: Run QC (flag or exclude) and actually remove excluded windows before feature extraction
+        n_windows_excluded = 0
+        if config.preprocessing.qc_enabled and prepared_ds.representation_type == RepresentationType.EPOCHED_EEG:
+            from dataclasses import replace as _dc_replace_qc
+            from emolab.prep.qc import QualityControlEngine
+
+            qc_cfg = dict(config.preprocessing.qc or {})
+            qc_eng = QualityControlEngine(**qc_cfg) if qc_cfg else self.prep_eng.qc_eng if hasattr(self.prep_eng, "qc_eng") else QualityControlEngine()
+            qc_res = qc_eng.evaluate(prepared_ds)
+            prep_res = _dc_replace_qc(prep_res, qc_report=qc_res)
+            if qc_res.exclusions and qc_cfg.get("exclusion_policy", "none") == "exclude":
+                bad_ids = {
+                    str(wid)
+                    for exc in qc_res.exclusions
+                    if exc.scope == "epoch"
+                    for wid in exc.excluded_identities
+                }
+                keep_idx = [
+                    i for i, s in enumerate(prepared_ds.samples)
+                    if (
+                        str(i) not in bad_ids
+                        and (str(s.window_id.value) if s.window_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.window_id.value is not None else str(i)) not in bad_ids
+                        and s.sample_id not in bad_ids
+                    )
+                ]
+                if len(keep_idx) < len(prepared_ds.samples):
+                    n_windows_excluded = len(prepared_ds.samples) - len(keep_idx)
+                    _logger.info("QC excluded %d/%d windows", n_windows_excluded, len(prepared_ds.samples))
+                    prepared_ds = _dc_replace_qc(
+                        prepared_ds,
+                        data=prepared_ds.data[keep_idx],
+                        samples=tuple(prepared_ds.samples[i] for i in keep_idx),
+                        windows=tuple(prepared_ds.windows[i] for i in keep_idx) if prepared_ds.windows else (),
+                        labels=prepared_ds.labels[keep_idx] if prepared_ds.labels is not None else None,
+                    )
+
         # 2. Check model eligibility & representation routing (Phase 8)
         model_id = config.model.model_id
         _logger.info("Stage 2/4: Extracting features for model=%s (shape=%s)", model_id, prepared_ds.data.shape)
@@ -187,25 +224,75 @@ class NeuroVisionPipeline:
         else:
             feat_ds = prepared_ds
 
-        # ACC-02: Within-subject / per-recording feature normalization (zero cross-subject leakage)
+        # ACC2-01 & ACC-02: Within-subject / per-recording normalization (cov + tab) without cross-subject leakage
         ledger = FitLedger()
+        subj_keys = tuple(
+            str(s.subject_id.value)
+            if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value
+            else s.sample_id
+            for s in feat_ds.samples
+        ) if feat_ds.samples else ()
+
+        cov_mats = cov_res.matrices if cov_res is not None else None
+        if cov_mats is not None and req_rep in {"covariance", "fusion"} and subj_keys:
+            from emolab.models.riemannian import per_subject_recenter
+            from emolab.splits.ledger import FitLedgerEntry, OperationCategory
+
+            cov_mats = per_subject_recenter(cov_mats, subj_keys)
+            subj_arr_cov = np.asarray(subj_keys, dtype=object)
+            for s_id in dict.fromkeys(subj_keys):
+                s_idxs = tuple(int(i) for i in np.flatnonzero(subj_arr_cov == s_id))
+                ledger.record(
+                    FitLedgerEntry(
+                        fit_id=f"within_subj_cov_{s_id}",
+                        component_name="PerSubjectRiemannianRecenter",
+                        operation_category=OperationCategory.WITHIN_SUBJECT_TRANSFORM,
+                        experiment_id="pre_split",
+                        protocol_id=str(config.evaluation.protocol_id or "auto"),
+                        fold_id=-1,
+                        train_sample_fingerprint=str(s_id),
+                        train_sample_fingerprint_indices=s_idxs,
+                        authorized=True,
+                        executed=True,
+                        reason="within_subject_only",
+                    )
+                )
+
         subj_norm_cfg = config.features.subject_normalization
         if subj_norm_cfg.mode != "none" and req_rep in {"tabular", "fusion"} and feat_ds.samples:
             from dataclasses import replace as _dc_replace_sn
+            from emolab.config import ConfigError
             from emolab.features.subject_normalization import SubjectNormalizer
             from emolab.splits.ledger import FitLedgerEntry, OperationCategory
 
-            subj_keys = tuple(
-                str(s.subject_id.value)
-                if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value
-                else s.sample_id
-                for s in feat_ds.samples
-            )
+            baseline_mask = None
+            raw_bmask = feat_ds.metadata.get("baseline_mask") if feat_ds.metadata else None
+            if raw_bmask is not None and len(raw_bmask) == len(feat_ds.samples):
+                baseline_mask = np.asarray(raw_bmask, dtype=bool)
+            elif feat_ds.metadata and feat_ds.metadata.get("event_annotations"):
+                rest_trials = {
+                    str(ev.get("trial_id"))
+                    for ev in feat_ds.metadata["event_annotations"]
+                    if str(ev.get("label", ev.get("trial_type", ""))).lower() in {"rest", "baseline", "fixation"}
+                    and ev.get("trial_id") is not None
+                }
+                if rest_trials:
+                    baseline_mask = np.asarray([
+                        (s.trial_id.value in rest_trials) if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} else False
+                        for s in feat_ds.samples
+                    ], dtype=bool)
+
+            if subj_norm_cfg.mode == "baseline_logratio" and baseline_mask is None:
+                raise ConfigError(
+                    "baseline_logratio requires baseline intervals; none found. "
+                    "Set features.subject_normalization.mode='robust' explicitly."
+                )
+
             sn_norm = SubjectNormalizer(
                 mode=subj_norm_cfg.mode,
                 causal_prefix_windows=subj_norm_cfg.causal_prefix_windows,
             )
-            normed_X, _ = sn_norm.transform(feat_ds.data, subj_keys)
+            normed_X, _ = sn_norm.transform(feat_ds.data, subj_keys, baseline_mask=baseline_mask)
             feat_ds = _dc_replace_sn(feat_ds, data=normed_X)
             subj_arr = np.asarray(subj_keys, dtype=object)
             for s_id in dict.fromkeys(subj_keys):
@@ -225,6 +312,34 @@ class NeuroVisionPipeline:
                         reason="within_subject_only",
                     )
                 )
+
+        # ACC2-03: Optional input-side trial feature aggregation before splitting & fitting
+        if config.evaluation.aggregation_mode == "mean_feature" and req_rep == "tabular" and feat_ds.samples:
+            from dataclasses import replace as _dc_replace_agg
+            from emolab.eval.aggregation import aggregate_features
+
+            t_keys = tuple(
+                str(s.trial_id.value)
+                if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.trial_id.value
+                else s.sample_id
+                for s in feat_ds.samples
+            )
+            agg_f = aggregate_features(
+                feat_ds.data,
+                t_keys,
+                reducer="mean_stats",
+                min_windows=config.evaluation.aggregation_min_windows,
+            )
+            f_idx = list(agg_f.first_indices)
+            new_names = tuple(f"{n}__mean" for n in feat_ds.feature_names) + tuple(f"{n}__std" for n in feat_ds.feature_names)
+            feat_ds = _dc_replace_agg(
+                feat_ds,
+                data=agg_f.X,
+                samples=tuple(feat_ds.samples[i] for i in f_idx),
+                windows=tuple(feat_ds.windows[i] for i in f_idx) if feat_ds.windows else (),
+                labels=feat_ds.labels[f_idx] if feat_ds.labels is not None else None,
+                feature_names=new_names,
+            )
 
         elig = evaluate_model_eligibility(
             prepared_ds,
@@ -247,16 +362,22 @@ class NeuroVisionPipeline:
         plan = self.split_sel.generate_splits(split_ds, config)
 
         cfg_fp = config_fingerprint(config)
-        eff_run_id = run_id or short_id("run", {"ds": plan.manifest.dataset_fingerprint, "cfg": cfg_fp, "m": model_id})
+        eff_run_id = run_id or short_id("run", {"ds": plan.manifest.dataset_fingerprint, "cfg": cfg_fp, "m": model_id}).replace("+", "_")
         base_runs = Path(runs_dir) if runs_dir else config.project.runs_dir
         run_dir = _validate_run_id(eff_run_id, base_runs)
         if (run_dir / "manifest.json").exists():
             raise FileExistsError(f"Run directory already exists (refusing silent overwrite): {run_dir}")
 
         if req_rep == "fusion":
-            X_model: Any = {"cov": cov_res.matrices, "tab": feat_ds.data}
+            from emolab.models.riemannian import TangentSpaceCache
+
+            X_model: Any = {
+                "cov": cov_mats,
+                "tab": feat_ds.data,
+                "ts_cache": TangentSpaceCache(cov_mats),
+            }
         elif req_rep == "covariance":
-            X_model = cov_res.matrices
+            X_model = cov_mats
         else:
             X_model = feat_ds.data
         y_model = split_ds.labels
@@ -312,10 +433,15 @@ class NeuroVisionPipeline:
             score_fn = None
 
         total_folds = len(plan.manifest.folds)
-        for fold_idx, b in enumerate(plan.manifest.folds, start=1):
-            _logger.info("Stage 3/4: Training fold [%d/%d] (model=%s)", fold_idx, total_folds, model_id)
-            ctx = FoldContext(b, ledger=ledger, dataset_fingerprint=plan.manifest.dataset_fingerprint, config_fingerprint=cfg_fp)
+        eff_workers = min(int(config.evaluation.workers), os.cpu_count() or 1, total_folds) if selection == "fixed" else 1
+
+        def _exec_fold(fold_idx_and_b: tuple[int, Any]) -> tuple[int, Any, FitLedger, Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+            f_idx, b = fold_idx_and_b
+            _logger.info("Stage 3/4: Training fold [%d/%d] (model=%s)", f_idx, total_folds, model_id)
+            fold_ledger = FitLedger() if eff_workers > 1 else ledger
+            ctx = FoldContext(b, ledger=fold_ledger, dataset_fingerprint=plan.manifest.dataset_fingerprint, config_fingerprint=cfg_fp)
             fold_model_id = model_id
+            nested_rec = None
             if selection == "nested" and score_fn is not None:
                 n_inner = max(2, min(3, len(b.train_indices) // 2))
                 sel_res = select_best_model_nested(
@@ -329,7 +455,7 @@ class NeuroVisionPipeline:
                     pipeline=self.train_pipe,
                 )
                 fold_model_id = sel_res.selected_model_id
-                nested_selections.append(sel_res.model_dump(mode="json"))
+                nested_rec = sel_res.model_dump(mode="json")
             try:
                 f_res = self.train_pipe.fit_predict(
                     X=X_model,
@@ -350,16 +476,37 @@ class NeuroVisionPipeline:
                     groups=all_groups,
                 )
             except TrainingBudgetExceeded as exc:
-                budget_failures.append({"fold_id": b.fold_id, "aborted": True, **(exc.context or {})})
-                continue
+                return f_idx, None, fold_ledger, nested_rec, {"fold_id": b.fold_id, "aborted": True, **(exc.context or {})}  # type: ignore[return-value]
+            b_fail = None
             if getattr(f_res, "time_budget_exceeded", False):
-                budget_failures.append({
+                b_fail = {
                     "fold_id": b.fold_id,
                     "model_id": f_res.model_id,
                     "training_seconds": f_res.training_seconds,
                     "max_train_seconds": config.model.max_train_seconds,
                     "aborted": False,
-                })
+                }
+            return f_idx, f_res, fold_ledger, nested_rec, b_fail
+
+        if eff_workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+                fold_outputs = list(pool.map(_exec_fold, enumerate(plan.manifest.folds, start=1)))
+            fold_outputs.sort(key=lambda t: t[0])
+            for _, _, fl, _, _ in fold_outputs:
+                for entry in fl.entries:
+                    ledger.record(entry)
+        else:
+            fold_outputs = [_exec_fold((fi, b)) for fi, b in enumerate(plan.manifest.folds, start=1)]
+
+        for _, f_res, _, nested_rec, b_fail in fold_outputs:
+            if nested_rec is not None:
+                nested_selections.append(nested_rec)
+            if b_fail is not None:
+                budget_failures.append(b_fail)
+            if f_res is None:
+                continue
             last_res = f_res
             gids_list: list[str] = []
             for idx in f_res.test_indices:
@@ -424,7 +571,7 @@ class NeuroVisionPipeline:
             is_repeated_split=(plan.manifest.protocol_id == "P05"),
         )
         trial_agg = None
-        if config.evaluation.aggregation_mode != "none" and split_ds.samples:
+        if config.evaluation.aggregation_mode not in {"none", "mean_feature"} and split_ds.samples and plan.manifest.protocol_id != "P05":
             yt_all, yp_all, ypr_all, sids_all, gids_all = bundle.pooled_arrays()
             sid_to_trial = {
                 s.sample_id: (
@@ -460,6 +607,28 @@ class NeuroVisionPipeline:
             trial_result=trial_agg,
             headline_unit=config.evaluation.headline_unit,
         )
+        if n_windows_excluded > 0:
+            summary = summary.model_copy(update={"n_windows_excluded": n_windows_excluded})
+
+        agg_diag = None
+        if trial_agg is not None and summary.window_balanced_accuracy is not None and summary.trial_balanced_accuracy is not None:
+            delta_agg = float(summary.trial_balanced_accuracy - summary.window_balanced_accuracy)
+            mean_w = float(np.mean(trial_agg.n_windows_per_trial))
+            agg_diag = {
+                "window_bacc": float(summary.window_balanced_accuracy),
+                "trial_bacc": float(summary.trial_balanced_accuracy),
+                "delta": delta_agg,
+                "mean_windows_per_trial": mean_w,
+            }
+            if delta_agg < 0.02 and mean_w >= 20.0:
+                import warnings as _warn
+
+                _warn.warn(
+                    f"window posteriors are trial-correlated (delta={delta_agg:.4f}, mean_windows={mean_w:.1f}); "
+                    "posterior averaging is not informative — use aggregation_mode='mean_feature'",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         explanation: Optional[ExplanationResult] = None
         if req_rep == "tabular" and feat_ds.feature_names:
@@ -541,6 +710,7 @@ class NeuroVisionPipeline:
         artifact_model = last_res.fitted_model
         artifact_imputer = last_res.fitted_imputer
         artifact_scaler = last_res.fitted_scaler
+        artifact_reducer = last_res.fitted_reducer
         artifact_fold_id = last_res.fold_id
 
         if config.output.refit_on_all_data:
@@ -569,6 +739,7 @@ class NeuroVisionPipeline:
             model=artifact_model,
             imputer=artifact_imputer,
             scaler=artifact_scaler,
+            reducer=artifact_reducer,
             write_sidecar=True,
             metadata=ModelArtifactMetadata(
                 model_id=model_id,
@@ -612,7 +783,15 @@ class NeuroVisionPipeline:
                 y_proba=ypr,
                 allow_duplicate_ids=(plan.manifest.protocol_id == "P05"),
             )
-        extra_manifest: dict[str, Any] = {}
+        extra_manifest: dict[str, Any] = {
+            "subject_normalization": {
+                "mode": subj_norm_cfg.mode,
+                "causal_prefix_windows": subj_norm_cfg.causal_prefix_windows,
+                "transductive": subj_norm_cfg.causal_prefix_windows is None,
+            }
+        }
+        if agg_diag is not None:
+            extra_manifest["aggregation_diagnostic"] = agg_diag
         if last_res.checkpoint_path:
             extra_manifest["dl_checkpoint"] = last_res.checkpoint_path
         if nested_selections:
@@ -677,6 +856,7 @@ class NeuroVisionPipeline:
         model = bundle["model"]
         imputer = bundle.get("imputer")
         scaler = bundle.get("scaler")
+        reducer = bundle.get("reducer")
         meta = bundle["metadata"]
         art_ver = str(meta.get("artifact_version", "1.0.0"))
 
@@ -776,6 +956,8 @@ class NeuroVisionPipeline:
                 X = imputer.transform(X)
             if scaler is not None:
                 X = scaler.transform(X)
+            if reducer is not None:
+                X = reducer.transform(X)
         elif meta["representation"] == "covariance":
             cov_res = self.feat_eng.extract_covariance(cur_ds)
             if not cov_res.valid:
@@ -833,9 +1015,20 @@ class NeuroVisionPipeline:
             }
         best_proto = min(per_proto.keys(), key=lambda p: per_proto[p]["trial_bacc"])
         headline_val = per_proto[best_proto]["trial_bacc"]
+        gate_passed = not bool(per_proto[best_proto]["stimulus_confounded"])
+        if config.evaluation.claim_gate == "strict" and not gate_passed:
+            from emolab.splits.exceptions import ClaimGovernanceError
+
+            raise ClaimGovernanceError(
+                f"Strict claim_gate failed: headline protocol {best_proto!r} is stimulus_confounded"
+            )
         return {
             "headline_protocol": best_proto,
             "headline_trial_balanced_accuracy": headline_val,
             "per_protocol": per_proto,
-            "claim_gate": {"rule": "headline = min over required_protocols", "passed": True},
+            "claim_gate": {
+                "rule": "headline = min over required_protocols",
+                "passed": gate_passed,
+                "reason": "ok" if gate_passed else f"{best_proto} is stimulus_confounded",
+            },
         }

@@ -50,20 +50,24 @@ class SpectralRatioExtractor(BaseFeatureExtractor):
             raise FeatureExtractionError(f"Signal length {n_samp} too short for spectral ratios (need >= 4)")
         noverlap = psd_cfg.noverlap if psd_cfg.noverlap is not None else nperseg // 2
         log_eps = float(cfg.get("log_eps", 1e-12))
+        psd_cache = cfg.get("_psd_cache")
 
         finite_mask = np.isfinite(arr).all(axis=-1)
         with np.errstate(all="ignore"):
-            freqs, psd = welch(
-                arr,
-                fs=sfreq,
-                window=psd_cfg.window,
-                nperseg=nperseg,
-                noverlap=noverlap,
-                nfft=psd_cfg.nfft,
-                detrend=psd_cfg.detrend,
-                scaling=psd_cfg.scaling,
-                axis=-1,
-            )
+            if psd_cache is not None:
+                freqs, psd = psd_cache.freqs, psd_cache.psd
+            else:
+                freqs, psd = welch(
+                    arr,
+                    fs=sfreq,
+                    window=psd_cfg.window,
+                    nperseg=nperseg,
+                    noverlap=noverlap,
+                    nfft=psd_cfg.nfft,
+                    detrend=psd_cfg.detrend,
+                    scaling=psd_cfg.scaling,
+                    axis=-1,
+                )
             bp_map: dict[str, np.ndarray] = {}
             for bname, (lo, hi) in bands.items():
                 bmask = (freqs >= lo) & (freqs <= hi)

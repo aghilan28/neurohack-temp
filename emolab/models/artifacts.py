@@ -50,6 +50,7 @@ def save_model_artifact(
     metadata: ModelArtifactMetadata,
     imputer: Any = None,
     scaler: Any = None,
+    reducer: Any = None,
     overwrite: bool = False,
     write_sidecar: bool = True,
 ) -> str:
@@ -67,6 +68,7 @@ def save_model_artifact(
         "model": model,
         "imputer": imputer,
         "scaler": scaler,
+        "reducer": reducer,
     }
     joblib.dump(bundle, target)
     sha = full_sha256_file(target)
