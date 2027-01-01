@@ -238,11 +238,25 @@ class AdaptiveSplitSelector:
             enforced_disjoint_keys=group_keys,
             folds=tuple(boundaries),
         )
+        stim_confounded = False
+        try:
+            stim_vals = resolve_axis_values(dataset, "stimulus_id")
+            if any(v is not None for v in stim_vals):
+                for b in boundaries:
+                    tr_st = {stim_vals[i] for i in b.train_indices if stim_vals[i] is not None}
+                    te_st = {stim_vals[i] for i in b.test_indices if stim_vals[i] is not None}
+                    if tr_st & te_st:
+                        stim_confounded = True
+                        break
+        except Exception:
+            stim_confounded = False
+
         claim = derive_permitted_claim(
             requested_protocol=req_proto,
             executed_protocol=pid,
             enforced_keys=group_keys,
             n_groups=grp.n_unique_groups,
+            shared_stimulus_uncontrolled=stim_confounded,
         )
         return SplitPlan(
             manifest=manifest,

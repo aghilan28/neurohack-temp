@@ -32,6 +32,8 @@ class FoldTrainingConfig(BaseModel):
     max_train_seconds: Optional[float] = None
     strict_budget: bool = False
     checkpoint_dir: Optional[str] = None
+    reduce_dim: Optional[int] = None
+    whiten: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,7 @@ class FoldPredictionResult:
     training_seconds: float = 0.0
     time_budget_exceeded: bool = False
     checkpoint_path: Optional[str] = None
+    fitted_reducer: Optional[Any] = None
 
 
 class FoldTrainingPipeline:
@@ -74,41 +77,80 @@ class FoldTrainingPipeline:
         model = self.registry.create(cfg.model_id, **cfg.model_params)
 
         test_idx = list(fold_ctx.boundary.test_indices)
-        X_te = X[test_idx]
+        X_te = {"cov": X["cov"][test_idx], "tab": X["tab"][test_idx]} if representation == "fusion" else X[test_idx]
         y_te = y[test_idx] if y is not None else None
 
         imputer: Optional[SimpleImputer] = None
         scaler: Optional[StandardScaler] = None
+        reducer: Optional[Any] = None
 
         checkpoint_path: Optional[str] = None
         if representation == "tabular":
-            # Step 1: Fold-local imputation
-            if cfg.impute_missing:
-                with fold_ctx.guard_fit(
-                    X, y, component_name="SimpleImputer", operation_category=OperationCategory.LEARNED_TRANSFORM
-                ) as g:
+            # ACC-11: Slice train matrix once for SimpleImputer, reuse for StandardScaler/PCA/Model
+            with fold_ctx.guard_fit(
+                X, y, component_name="SimpleImputer", operation_category=OperationCategory.LEARNED_TRANSFORM
+            ) as g:
+                X_tr_raw = g.X_train
+                y_tr = g.y_train
+                if cfg.impute_missing:
                     imputer = SimpleImputer(strategy="median")
-                    X_tr_imp = imputer.fit_transform(g.X_train)
-                X_te = imputer.transform(X_te)
-            else:
-                X_tr_imp = X[list(fold_ctx.boundary.train_indices)]
+                    X_tr_imp = imputer.fit_transform(X_tr_raw)
+                    X_te = imputer.transform(X_te)
+                else:
+                    X_tr_imp = X_tr_raw
 
-            # Step 2: Fold-local scaling
+            # Step 2: Fold-local scaling (guard_indices avoids copying X again)
             if cfg.scale_features:
-                with fold_ctx.guard_fit(
-                    X, y, component_name="StandardScaler", operation_category=OperationCategory.LEARNED_TRANSFORM
-                ) as g:
+                with fold_ctx.guard_indices(
+                    component_name="StandardScaler", operation_category=OperationCategory.LEARNED_TRANSFORM
+                ):
                     scaler = StandardScaler()
                     X_tr_final = scaler.fit_transform(X_tr_imp)
                 X_te = scaler.transform(X_te)
             else:
                 X_tr_final = X_tr_imp
 
+            # Step 2b: Optional fold-local PCA reduction (ACC-08)
+            if cfg.reduce_dim is not None:
+                from sklearn.decomposition import PCA
+
+                with fold_ctx.guard_indices(
+                    component_name="PCA", operation_category=OperationCategory.LEARNED_TRANSFORM
+                ):
+                    n_comp = max(1, min(int(cfg.reduce_dim), X_tr_final.shape[0] - 1, X_tr_final.shape[1]))
+                    reducer = PCA(n_components=n_comp, whiten=cfg.whiten, random_state=cfg.seed)
+                    X_tr_final = reducer.fit_transform(X_tr_final)
+                X_te = reducer.transform(X_te)
+
             # Step 3: Fold-local model fit
-            with fold_ctx.guard_fit(
-                X, y, component_name=cfg.model_id, operation_category=OperationCategory.MODEL_FIT
-            ) as g:
-                model.fit(X_tr_final, g.y_train)
+            with fold_ctx.guard_indices(
+                component_name=cfg.model_id, operation_category=OperationCategory.MODEL_FIT
+            ):
+                model.fit(X_tr_final, y_tr)
+        elif representation == "fusion":
+            cov_all, tab_all = X["cov"], X["tab"]
+            train_idx = list(fold_ctx.boundary.train_indices)
+            with fold_ctx.guard_indices(
+                component_name="SimpleImputer", operation_category=OperationCategory.LEARNED_TRANSFORM
+            ):
+                tab_tr = tab_all[train_idx]
+                tab_te = tab_all[test_idx]
+                if cfg.impute_missing:
+                    imputer = SimpleImputer(strategy="median")
+                    tab_tr = imputer.fit_transform(tab_tr)
+                    tab_te = imputer.transform(tab_te)
+            if cfg.scale_features:
+                with fold_ctx.guard_indices(
+                    component_name="StandardScaler", operation_category=OperationCategory.LEARNED_TRANSFORM
+                ):
+                    scaler = StandardScaler()
+                    tab_tr = scaler.fit_transform(tab_tr)
+                tab_te = scaler.transform(tab_te)
+            with fold_ctx.guard_indices(
+                component_name=cfg.model_id, operation_category=OperationCategory.MODEL_FIT
+            ):
+                model.fit({"cov": cov_all[train_idx], "tab": tab_tr}, y[train_idx])
+            X_te = {"cov": cov_all[test_idx], "tab": tab_te}
         elif representation == "tensor":
             dl_cfg = DLTrainingConfig(
                 device=cfg.device,
@@ -170,4 +212,5 @@ class FoldTrainingPipeline:
             training_seconds=elapsed,
             time_budget_exceeded=exceeded,
             checkpoint_path=checkpoint_path,
+            fitted_reducer=reducer,
         )

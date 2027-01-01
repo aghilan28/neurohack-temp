@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, Optional
 import warnings
 
 import numpy as np
@@ -80,11 +80,17 @@ class QualityControlEngine:
         *,
         flat_std_threshold: float = 1e-12,
         max_abs_amplitude: float = 1e6,
-        exclusion_policy: str = "none",  # "none" | "record_only"
+        exclusion_policy: str = "none",  # "none" | "flag" | "exclude" | "record_only"
+        p2p_uv: Optional[float] = None,
+        kurtosis_max: Optional[float] = None,
+        emg_ratio_sigma: Optional[float] = None,
     ) -> None:
         self.flat_std_threshold = flat_std_threshold
         self.max_abs_amplitude = max_abs_amplitude
         self.exclusion_policy = exclusion_policy
+        self.p2p_uv = p2p_uv
+        self.kurtosis_max = kurtosis_max
+        self.emg_ratio_sigma = emg_ratio_sigma
 
     def evaluate(self, dataset: EEGDataset) -> QCReport:
         rep = dataset.representation_type
@@ -233,6 +239,59 @@ class QualityControlEngine:
                     affected_identities=tuple(flat_ep_ch),
                     recommended_action="Interpolate or exclude affected epoch-channel pairs" if flat_ep_ch else "None",
                 ))
+
+                # ACC-09: Per-subject within-recording artifact gates (p2p, kurtosis, EMG high-freq ratio)
+                flagged_ep_idx: set[int] = set()
+                if self.p2p_uv is not None:
+                    # Convert signal to uV scale if dataset units are Volts
+                    u_val = str(dataset.units.value or "").strip().lower()
+                    scale_uv = 1e6 if u_val in {"v", "volt", "volts"} else (1e3 if u_val in {"mv", "millivolt", "millivolts"} else 1.0)
+                    p2p = (np.nanmax(arr, axis=2) - np.nanmin(arr, axis=2)) * scale_uv  # (n_ep, n_ch)
+                    bad_p2p = np.flatnonzero(np.any(p2p > float(self.p2p_uv), axis=1))
+                    flagged_ep_idx.update(int(i) for i in bad_p2p)
+
+                if self.kurtosis_max is not None and arr.shape[2] >= 4:
+                    from scipy.stats import kurtosis as _sp_kurt
+
+                    with np.errstate(all="ignore"):
+                        k_vals = np.abs(_sp_kurt(arr, axis=2, bias=False))
+                    bad_k = np.flatnonzero(np.any(k_vals > float(self.kurtosis_max), axis=1))
+                    flagged_ep_idx.update(int(i) for i in bad_k)
+
+                if self.emg_ratio_sigma is not None and dataset.sampling_frequency.value and float(dataset.sampling_frequency.value) >= 80.0:
+                    sf = float(dataset.sampling_frequency.value)
+                    freqs = np.fft.rfftfreq(arr.shape[2], d=1.0 / sf)
+                    psd = np.abs(np.fft.rfft(arr, axis=2)) ** 2
+                    tot_m = (freqs >= 1.0) & (freqs <= 45.0)
+                    emg_m = (freqs >= 30.0) & (freqs <= 45.0)
+                    if tot_m.any() and emg_m.any():
+                        r_emg = np.mean(np.sum(psd[..., emg_m], axis=2) / np.maximum(np.sum(psd[..., tot_m], axis=2), 1e-18), axis=1)
+                        subjs = [
+                            str(s.subject_id.value) if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value else "all"
+                            for s in dataset.samples
+                        ] if len(dataset.samples) == arr.shape[0] else ["all"] * arr.shape[0]
+                        subj_arr = np.asarray(subjs, dtype=object)
+                        for s_id in dict.fromkeys(subjs):
+                            s_idx = np.flatnonzero(subj_arr == s_id)
+                            med = float(np.median(r_emg[s_idx]))
+                            mad = float(np.median(np.abs(r_emg[s_idx] - med)))
+                            thresh = med + float(self.emg_ratio_sigma) * (1.4826 * mad + 1e-12)
+                            for i in s_idx:
+                                if r_emg[i] > thresh:
+                                    flagged_ep_idx.add(int(i))
+
+                if flagged_ep_idx and self.exclusion_policy != "none":
+                    exclusions.append(ExclusionRecord(
+                        scope="epoch",
+                        excluded_identities=tuple(str(i) for i in sorted(flagged_ep_idx)),
+                        reason="artifact_burst_or_emg",
+                        policy=self.exclusion_policy,
+                        threshold={
+                            "p2p_uv": self.p2p_uv,
+                            "kurtosis_max": self.kurtosis_max,
+                            "emg_ratio_sigma": self.emg_ratio_sigma,
+                        },
+                    ))
 
         has_fail = any(c.status == QCStatus.FAIL for c in checks)
         has_warn = any(c.status == QCStatus.WARNING for c in checks)

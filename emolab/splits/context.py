@@ -105,6 +105,7 @@ class FoldContext:
             protocol_id=self.boundary.protocol_id,
             fold_id=self.boundary.fold_id,
             train_sample_fingerprint=sample_fp,
+            train_sample_fingerprint_indices=idx_tuple,
             config_fingerprint=self.config_fingerprint,
             dataset_fingerprint=self.dataset_fingerprint,
             authorized=True,
@@ -142,4 +143,24 @@ class FoldContext:
             train_indices=indices,
             fold_id=self.boundary.fold_id,
         )
+        self.ledger.mark_executed(entry.fit_id)
+
+    @contextmanager
+    def guard_indices(
+        self,
+        *,
+        sample_indices: Optional[tuple[int, ...] | list[int] | np.ndarray] = None,
+        component_name: str,
+        operation_category: OperationCategory = OperationCategory.LEARNED_TRANSFORM,
+        fold_id: Optional[int] = None,
+    ) -> Iterator[tuple[tuple[int, ...], FitLedgerEntry]]:
+        """Authorize and yield ``(indices, entry)`` without copying the underlying matrix (ACC-11)."""
+        indices = tuple(int(i) for i in (sample_indices if sample_indices is not None else self.boundary.train_indices))
+        entry = self.authorize_fit(
+            component_name=component_name,
+            operation_category=operation_category,
+            sample_indices=indices,
+            fold_id=fold_id,
+        )
+        yield indices, entry
         self.ledger.mark_executed(entry.fit_id)

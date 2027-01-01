@@ -93,8 +93,8 @@ def cmd_run(
             strict_budget=strict_budget,
         )
     ev = res.evaluation_summary
-    headline_bacc = ev.pooled_metrics.balanced_accuracy if ev.pooled_is_oof else ev.mean_fold_balanced_accuracy
-    headline_src = "pooled_oof" if ev.pooled_is_oof else "mean_fold"
+    headline_bacc = ev.headline_balanced_accuracy if ev.pooled_is_oof else ev.mean_fold_balanced_accuracy
+    headline_src = ev.headline_unit if ev.pooled_is_oof else "mean_fold"
     return {
         "run_id": res.run_id,
         "run_dir": str(res.run_dir),
@@ -102,11 +102,16 @@ def cmd_run(
         "balanced_accuracy": headline_bacc,
         "headline_balanced_accuracy": headline_bacc,
         "headline_metric_source": headline_src,
+        "window_balanced_accuracy": ev.window_balanced_accuracy,
+        "trial_balanced_accuracy": ev.trial_balanced_accuracy,
+        "subject_macro_balanced_accuracy": ev.subject_macro_balanced_accuracy,
+        "n_trials": ev.n_trials,
         "pooled_is_oof": ev.pooled_is_oof,
         "mean_fold_balanced_accuracy": ev.mean_fold_balanced_accuracy,
         "std_fold_balanced_accuracy": ev.std_fold_balanced_accuracy,
         "pooled_oof_balanced_accuracy": ev.pooled_metrics.balanced_accuracy if ev.pooled_is_oof else None,
         "claim_level": ev.permitted_claim.claim_level.value,
+        "stimulus_confounded": ev.permitted_claim.stimulus_confounded,
     }
 
 

@@ -65,6 +65,29 @@ class PreprocessingEngine:
     def window(self, dataset: EEGDataset, cfg: WindowingConfig) -> EEGDataset:
         return WindowingEngine().segment(dataset, cfg).dataset
 
+    def run_continuous(
+        self,
+        dataset: EEGDataset,
+        config: Optional[EmolabConfig] = None,
+        *,
+        profile: PreprocessingProfile = PreprocessingProfile.P1_STANDARD_CONFIGURED,
+        target_unit: Optional[str] = None,
+        target_sfreq: Optional[float] = None,
+    ) -> PreprocessingResult:
+        """Units -> bandpass -> notch -> resample -> reference on CONTINUOUS_EEG only (ACC-06)."""
+        if dataset.representation_type != RepresentationType.CONTINUOUS_EEG:
+            raise PolicyError(
+                f"run_continuous requires continuous_eeg, got {dataset.representation_type.value}; filter before epoching"
+            )
+        return self.run(
+            dataset,
+            config,
+            profile=profile,
+            target_unit=target_unit,
+            target_sfreq=target_sfreq,
+            window_cfg=None,
+        )
+
     def run(
         self,
         dataset: EEGDataset,

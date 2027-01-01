@@ -14,7 +14,7 @@ from .dl_architectures import (
     EEGNetModel,
     ShallowConvNetModel,
 )
-from .riemannian import RiemannianMDMModel, RiemannianTangentSpaceModel
+from .riemannian import RiemannianMDMModel, RiemannianTangentSpaceModel, TangentSpaceFusionModel
 from .xgboost_model import XGBOOST_AVAILABLE, XGBoostModel
 
 
@@ -26,6 +26,7 @@ def create_default_model_registry() -> ModelRegistry:
     reg.register(SVMModel.spec, SVMModel)
     reg.register(RiemannianMDMModel.spec, RiemannianMDMModel)
     reg.register(RiemannianTangentSpaceModel.spec, RiemannianTangentSpaceModel)
+    reg.register(TangentSpaceFusionModel.spec, TangentSpaceFusionModel)
 
     # Optional boosting: honest availability invariant (available == (factory is not None))
     reg.register(XGBoostModel.spec, XGBoostModel if XGBOOST_AVAILABLE else None)

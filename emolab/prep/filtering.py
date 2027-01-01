@@ -44,6 +44,11 @@ def _require_raw_eeg_and_sfreq(
     return sfreq
 
 
+def min_samples_for_band(low_hz: float, sfreq: float, *, min_cycles: float = 5.0) -> int:
+    """Minimum signal length (samples) required to estimate ``low_hz`` without filter edge ringing."""
+    return int(np.ceil(min_cycles * float(sfreq) / float(low_hz)))
+
+
 def apply_filter(
     data: np.ndarray,
     rep: RepresentationType,
@@ -56,6 +61,7 @@ def apply_filter(
     freq_hz: float | None = None,
     order: int = 4,
     quality: float = 30.0,
+    enforce_min_cycles: bool = True,
 ) -> FilterResult:
     """Apply zero-phase IIR filtering (``bandpass``, ``highpass``, ``lowpass``, ``notch``).
 
@@ -137,6 +143,15 @@ def apply_filter(
     if rep == RepresentationType.CONTINUOUS_EEG:
         out, params = _run_2d(arr)
     elif rep == RepresentationType.EPOCHED_EEG:
+        n_samp = int(arr.shape[2])
+        eff_low = low_hz if operation == "bandpass" else (cutoff_hz if operation == "highpass" else None)
+        if enforce_min_cycles and eff_low is not None and eff_low > 0.0:
+            req = min_samples_for_band(eff_low, sfreq)
+            if n_samp < req:
+                raise FilteringValidationError(
+                    f"n_samples={n_samp} too short to estimate {eff_low} Hz band: "
+                    f"need >= {req} samples (5 cycles). Filter continuous data and epoch afterwards."
+                )
         epochs = []
         params = {}
         for i in range(arr.shape[0]):

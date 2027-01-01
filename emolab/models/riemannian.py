@@ -190,3 +190,59 @@ class RiemannianTangentSpaceModel(BaseEmotionModel):
                 f"Covariance channel dimension mismatch: expected ({self._ref.shape[0]}, {self._ref.shape[0]}), got {X.shape[1:]}"
             )
         return np.asarray(self._clf.predict_proba(_tangent_map(X, self._ref)), dtype=np.float64)
+
+
+class TangentSpaceFusionModel(BaseEmotionModel):
+    """Fuses Riemannian tangent-space features with standardized tabular EEG features (ACC-08)."""
+
+    spec = ModelSpec(
+        model_id="L8_TS_FUSION",
+        family="hybrid",
+        required_representation="fusion",
+        supports_proba=True,
+        required_packages=("numpy", "scikit-learn"),
+        description="Riemannian Tangent Space + Tabular Log-Band-Power Fusion + Logistic Regression",
+    )
+
+    def __init__(self, C: float = 0.1, max_iter: int = 5000, random_state: int = 42, **params: Any) -> None:
+        super().__init__(C=C, max_iter=max_iter, random_state=random_state, **params)
+        self._ref: Optional[np.ndarray] = None
+        self._clf = LogisticRegression(C=C, max_iter=max_iter, class_weight="balanced", random_state=random_state)
+
+    @staticmethod
+    def _unpack(X: Any) -> tuple[np.ndarray, np.ndarray]:
+        if isinstance(X, dict):
+            return np.asarray(X["cov"], dtype=np.float64), np.asarray(X["tab"], dtype=np.float64)
+        if isinstance(X, (tuple, list)) and len(X) == 2:
+            return np.asarray(X[0], dtype=np.float64), np.asarray(X[1], dtype=np.float64)
+        raise ModelValidationError("L8_TS_FUSION expects {'cov': cov_mats, 'tab': tab_feats} or (cov, tab)")
+
+    def fit(self, X: Any, y: np.ndarray) -> "TangentSpaceFusionModel":
+        cov, tab = self._unpack(X)
+        validate_spd_batch(cov)
+        if cov.shape[0] != tab.shape[0] or len(y) != cov.shape[0]:
+            raise ModelValidationError("Mismatch in sample count across covariance, tabular, and y")
+        if np.unique(y).size < 2:
+            raise ModelValidationError("L8_TS_FUSION requires >= 2 classes")
+        self._ref = _log_euclidean_mean(cov)
+        fused = np.hstack([_tangent_map(cov, self._ref), tab])
+        self._clf.fit(fused, y)
+        self._classes = np.asarray(self._clf.classes_)
+        self._fitted = True
+        return self
+
+    def predict(self, X: Any) -> np.ndarray:
+        if not self._fitted or self._ref is None:
+            raise ModelNotFittedError("L8_TS_FUSION is not fitted")
+        cov, tab = self._unpack(X)
+        validate_spd_batch(cov)
+        fused = np.hstack([_tangent_map(cov, self._ref), tab])
+        return np.asarray(self._clf.predict(fused))
+
+    def predict_proba(self, X: Any) -> np.ndarray:
+        if not self._fitted or self._ref is None:
+            raise ModelNotFittedError("L8_TS_FUSION is not fitted")
+        cov, tab = self._unpack(X)
+        validate_spd_batch(cov)
+        fused = np.hstack([_tangent_map(cov, self._ref), tab])
+        return np.asarray(self._clf.predict_proba(fused), dtype=np.float64)

@@ -15,7 +15,6 @@ from emolab.contracts import (
     EEGDataset,
     Field,
     FieldState,
-    OperationStatus,
     ProvenanceRecord,
     RepresentationType,
     SampleRef,
@@ -283,42 +282,18 @@ class IngestionService:
                 _logger.info("[%d/%d] Ingesting %s", f_idx, total_files, Path(cand.path).name)
                 ds_i, _, r_i, a_i, rd_i = _ingest_one(cand.path, role=cand.role)
                 if ds_i.representation_type == RepresentationType.CONTINUOUS_EEG and config is not None:
-                    if config.signal.units and ds_i.units.value and ds_i.units.value != config.signal.units:
-                        from emolab.prep.units import convert_units
+                    # ACC-06: preprocess continuous recording (units, bandpass, notch, reference, resample) BEFORE windowing
+                    if config.preprocessing.band_hz or config.preprocessing.notch_hz or config.preprocessing.reference or config.preprocessing.resample_hz or config.signal.units:
+                        from emolab.prep import PreprocessingEngine, PreprocessingProfile
 
-                        u_res = convert_units(ds_i.data, ds_i.units, config.signal.units)
-                        ds_i = replace(
+                        _logger.info("[%d/%d] Preprocessing continuous %s", f_idx, total_files, Path(cand.path).name)
+                        ds_i = PreprocessingEngine().run_continuous(
                             ds_i,
-                            data=u_res.data,
-                            units=Field.declared(u_res.target_unit, source="unit_conversion"),
-                        )
-                    if config.preprocessing.resample_hz and ds_i.sampling_frequency.value and float(ds_i.sampling_frequency.value) != float(config.preprocessing.resample_hz):
-                        from emolab.prep.resampling import apply_resampling
-
-                        _logger.info(
-                            "[%d/%d] Resampling %s (%.1f Hz -> %.1f Hz)",
-                            f_idx, total_files, Path(cand.path).name,
-                            float(ds_i.sampling_frequency.value), float(config.preprocessing.resample_hz),
-                        )
-                        rs_res = apply_resampling(
-                            ds_i.data,
-                            ds_i.representation_type,
-                            ds_i.sampling_frequency,
-                            target_sfreq=float(config.preprocessing.resample_hz),
-                        )
-                        if rs_res.resampled:
-                            new_sf = Field.declared(rs_res.target_sfreq, source="resampling")
-                            ds_i = replace(
-                                ds_i,
-                                data=rs_res.data,
-                                sampling_frequency=new_sf,
-                                preprocessing_state=ds_i.preprocessing_state.model_copy(
-                                    update={
-                                        "current_sfreq": new_sf,
-                                        "resampling_status": OperationStatus.PERFORMED,
-                                    }
-                                ),
-                            )
+                            config,
+                            profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
+                            target_unit=config.signal.units,
+                            target_sfreq=config.preprocessing.resample_hz,
+                        ).dataset
                 if not rdr_id:
                     rdr_id, adp_id, rep_det = r_i, a_i, rd_i
                 prefix = f"f{f_idx - 1}_{Path(cand.path).stem}::"

@@ -1,0 +1,39 @@
+﻿project:
+  name: neurovision-faced-upgraded
+  track: BioGen
+  log_level: INFO
+dataset:
+  path: D:\EEG_DATASETS\FACED
+  dataset_id: faced_nm000112_25subj
+  representation: continuous_eeg
+signal:
+  powerline_hz: 50.0
+preprocessing:
+  resample_hz: 128.0
+  band_hz: [1.0, 40.0]
+  reference: average
+features:
+  families: [rbp, de, spec_ent, ratios, dasm, rasm, hjorth, moments]
+  window_sec: 4.0
+  overlap: 0.5
+  representation: fusion
+  subject_normalization:
+    mode: robust
+labels:
+  target_field: binary_label
+  task_type: multiclass_classification
+evaluation:
+  protocol_id: P01
+  n_splits: 5
+  seed: 42
+  aggregation_mode: mean_proba
+  aggregation_min_windows: 3
+  headline_unit: trial
+model:
+  model_id: L8_TS_FUSION
+  params:
+    C: 0.1
+    max_iter: 5000
+output:
+  save_predictions: true
+  refit_on_all_data: false

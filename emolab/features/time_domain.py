@@ -25,6 +25,12 @@ _ALL_TIME_FEATURES = (
     "hjorth_complexity",
 )
 
+_ANALYTIC_DUPLICATES: dict[str, str] = {
+    "mean": "identically ~0 after high-pass filtering",
+    "rms": "== std when mean ~ 0",
+    "hjorth_activity": "== var by definition",
+}
+
 
 def _channel_labels(dataset: EEGDataset, n_ch: int) -> tuple[str, ...]:
     if dataset.channels and len(dataset.channels) == n_ch:
@@ -51,10 +57,31 @@ class TimeDomainExtractor(BaseFeatureExtractor):
     ) -> ExtractedFeatures:
         self.check_compatibility(dataset)
         cfg = config or {}
-        feats = tuple(cfg.get("features", _ALL_TIME_FEATURES))
-        for f in feats:
+        raw_feats = tuple(cfg.get("features", _ALL_TIME_FEATURES))
+        for f in raw_feats:
             if f not in _ALL_TIME_FEATURES:
                 raise FeatureExtractionError(f"Unsupported time-domain feature: {f!r}")
+
+        drop_redundant = bool(cfg.get("drop_redundant", True))
+        dropped: dict[str, str] = {}
+        if drop_redundant:
+            has_std = "std" in raw_feats
+            has_var = "var" in raw_feats
+            kept: list[str] = []
+            for f in raw_feats:
+                if f == "mean":
+                    dropped[f] = _ANALYTIC_DUPLICATES[f]
+                    continue
+                if f in {"rms", "hjorth_activity"} and (has_std or has_var):
+                    dropped[f] = _ANALYTIC_DUPLICATES[f]
+                    continue
+                if f == "var" and has_std:
+                    dropped[f] = "== std**2 (monotone duplicate of std)"
+                    continue
+                kept.append(f)
+            feats = tuple(kept) if kept else raw_feats
+        else:
+            feats = raw_feats
 
         arr = np.asarray(dataset.data, dtype=np.float64)
         if dataset.representation_type == RepresentationType.CONTINUOUS_EEG:
@@ -63,6 +90,11 @@ class TimeDomainExtractor(BaseFeatureExtractor):
         n_ep, n_ch, n_samp = arr.shape
         ch_names = _channel_labels(dataset, n_ch)
         col_names = tuple(f"{ch}__time__{f}" for ch in ch_names for f in feats)
+        col_families = tuple(
+            ("hjorth" if f.startswith("hjorth_") else "moments")
+            for _ in ch_names
+            for f in feats
+        )
 
         finite_mask = np.isfinite(arr).all(axis=-1)
         with np.errstate(all="ignore"):
@@ -113,6 +145,7 @@ class TimeDomainExtractor(BaseFeatureExtractor):
             extractor_id=self.metadata.extractor_id,
             matrix=mat,
             feature_names=col_names,
-            params={"features": list(feats)},
+            families=col_families,
+            params={"features": list(feats), "dropped_columns": dropped},
             learns_from_data=False,
         )

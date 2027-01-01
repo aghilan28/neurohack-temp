@@ -50,6 +50,7 @@ from .registry import create_default_model_registry
 from .riemannian import (
     RiemannianMDMModel,
     RiemannianTangentSpaceModel,
+    TangentSpaceFusionModel,
     validate_spd_batch,
 )
 from .selection import ModelSelectionResult, select_best_model_nested
@@ -88,6 +89,7 @@ __all__ = [
     "ShallowConvNetModel",
     "ShrinkageLDAModel",
     "TORCH_AVAILABLE",
+    "TangentSpaceFusionModel",
     "TrainingBudgetExceeded",
     "TrainingError",
     "XGBOOST_AVAILABLE",

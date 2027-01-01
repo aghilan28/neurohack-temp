@@ -51,6 +51,7 @@ class ExtractedFeatures(BaseModel):
     extractor_id: str
     matrix: np.ndarray  # (n_samples, n_features)
     feature_names: tuple[str, ...]
+    families: tuple[str, ...] = ()
     params: dict[str, Any] = {}
     learns_from_data: bool = False
 

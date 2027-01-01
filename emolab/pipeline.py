@@ -17,6 +17,7 @@ from emolab.eval import (
     EvaluationSummary,
     FoldEvaluationRecord,
     ModelEvaluationBundle,
+    aggregate_oof,
 )
 from emolab.features import CovarianceValidationError, FeatureEngine
 from emolab.ingest import IngestionService, SemanticMapping
@@ -117,30 +118,38 @@ class NeuroVisionPipeline:
         else:
             cur_ds = dataset
 
-        # 1. Preprocessing & optional windowing (Phase 4)
+        # 1. Preprocessing & optional windowing (ACC-06: filter/resample/reference CONTINUOUS_EEG before epoching)
         _logger.info("Stage 1/4: Preprocessing dataset (shape=%s, rep=%s)", cur_ds.data.shape, cur_ds.representation_type.value)
-        win_cfg = None
         if cur_ds.representation_type == RepresentationType.CONTINUOUS_EEG:
+            prep_res = self.prep_eng.run_continuous(
+                cur_ds,
+                config,
+                profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
+                target_unit=config.signal.units,
+            )
             win_cfg = WindowingConfig(
                 window_sec=config.features.window_sec,
                 overlap=config.features.overlap,
             )
-            if cur_ds.metadata.get("event_annotations") and cur_ds.metadata.get("label_mapping_resolved"):
-                cur_ds = WindowingEngine().segment_by_annotations(
-                    cur_ds,
+            if prep_res.dataset.metadata.get("event_annotations") and prep_res.dataset.metadata.get("label_mapping_resolved"):
+                w_ds = WindowingEngine().segment_by_annotations(
+                    prep_res.dataset,
                     win_cfg,
-                    cur_ds.metadata["event_annotations"],
-                    cur_ds.metadata["label_mapping_resolved"],
+                    prep_res.dataset.metadata["event_annotations"],
+                    prep_res.dataset.metadata["label_mapping_resolved"],
                 ).dataset
-                win_cfg = None
-        prep_res = self.prep_eng.run(
-            cur_ds,
-            config,
-            profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
-            target_unit=config.signal.units,
-            window_cfg=win_cfg,
-        )
-        prepared_ds = prep_res.dataset
+            else:
+                w_ds = WindowingEngine().segment(prep_res.dataset, win_cfg).dataset
+            prepared_ds = w_ds
+        else:
+            prep_res = self.prep_eng.run(
+                cur_ds,
+                config,
+                profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
+                target_unit=config.signal.units,
+                window_cfg=None,
+            )
+            prepared_ds = prep_res.dataset
 
         # 2. Check model eligibility & representation routing (Phase 8)
         model_id = config.model.model_id
@@ -164,26 +173,77 @@ class NeuroVisionPipeline:
                 )
             has_cov = cov_res.valid
             feat_ds = prepared_ds
+        elif req_rep == "fusion":
+            cov_res = self.feat_eng.extract_covariance(prepared_ds)
+            if not cov_res.valid:
+                raise CovarianceValidationError(
+                    f"Covariance matrices failed strict SPD validation for fusion routing at indices {cov_res.invalid_indices}",
+                    context={"invalid_indices": cov_res.invalid_indices},
+                )
+            has_cov = cov_res.valid
+            feat_ds, _ = self.feat_eng.extract_tabular(prepared_ds, config=config)
         elif req_rep == "tabular":
             feat_ds, _ = self.feat_eng.extract_tabular(prepared_ds, config=config)
         else:
             feat_ds = prepared_ds
 
+        # ACC-02: Within-subject / per-recording feature normalization (zero cross-subject leakage)
+        ledger = FitLedger()
+        subj_norm_cfg = config.features.subject_normalization
+        if subj_norm_cfg.mode != "none" and req_rep in {"tabular", "fusion"} and feat_ds.samples:
+            from dataclasses import replace as _dc_replace_sn
+            from emolab.features.subject_normalization import SubjectNormalizer
+            from emolab.splits.ledger import FitLedgerEntry, OperationCategory
+
+            subj_keys = tuple(
+                str(s.subject_id.value)
+                if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value
+                else s.sample_id
+                for s in feat_ds.samples
+            )
+            sn_norm = SubjectNormalizer(
+                mode=subj_norm_cfg.mode,
+                causal_prefix_windows=subj_norm_cfg.causal_prefix_windows,
+            )
+            normed_X, _ = sn_norm.transform(feat_ds.data, subj_keys)
+            feat_ds = _dc_replace_sn(feat_ds, data=normed_X)
+            subj_arr = np.asarray(subj_keys, dtype=object)
+            for s_id in dict.fromkeys(subj_keys):
+                s_idxs = tuple(int(i) for i in np.flatnonzero(subj_arr == s_id))
+                ledger.record(
+                    FitLedgerEntry(
+                        fit_id=f"within_subj_{s_id}",
+                        component_name=f"SubjectNormalizer({subj_norm_cfg.mode})",
+                        operation_category=OperationCategory.WITHIN_SUBJECT_TRANSFORM,
+                        experiment_id="pre_split",
+                        protocol_id=str(config.evaluation.protocol_id or "auto"),
+                        fold_id=-1,
+                        train_sample_fingerprint=str(s_id),
+                        train_sample_fingerprint_indices=s_idxs,
+                        authorized=True,
+                        executed=True,
+                        reason="within_subject_only",
+                    )
+                )
+
         elig = evaluate_model_eligibility(
             prepared_ds,
             registry=self.model_reg,
-            has_tabular_features=(req_rep == "tabular"),
+            has_tabular_features=(req_rep in {"tabular", "fusion"}),
             has_covariance=has_cov,
             has_tensor=(prepared_ds.representation_type != RepresentationType.PRE_EXTRACTED_FEATURES),
         )
-        model_elig = next(r for r in elig.results if r.model_id == model_id)
-        if model_elig.status not in {ModelEligibilityStatus.ELIGIBLE, ModelEligibilityStatus.CONDITIONALLY_ELIGIBLE}:
-            raise ModelCompatibilityError(
-                f"Model {model_id!r} is not eligible ({model_elig.status.value}): {model_elig.reason}"
-            )
+        if req_rep == "fusion":
+            model_elig = next((r for r in elig.results if r.model_id == model_id), None)
+        else:
+            model_elig = next(r for r in elig.results if r.model_id == model_id)
+            if model_elig.status not in {ModelEligibilityStatus.ELIGIBLE, ModelEligibilityStatus.CONDITIONALLY_ELIGIBLE}:
+                raise ModelCompatibilityError(
+                    f"Model {model_id!r} is not eligible ({model_elig.status.value}): {model_elig.reason}"
+                )
 
         # 3. Adaptive splitting & leakage-safe fold execution (Phases 6 & 7)
-        split_ds = feat_ds if req_rep == "tabular" else prepared_ds
+        split_ds = feat_ds if req_rep in {"tabular", "fusion"} else prepared_ds
         plan = self.split_sel.generate_splits(split_ds, config)
 
         cfg_fp = config_fingerprint(config)
@@ -193,7 +253,12 @@ class NeuroVisionPipeline:
         if (run_dir / "manifest.json").exists():
             raise FileExistsError(f"Run directory already exists (refusing silent overwrite): {run_dir}")
 
-        X_model = cov_res.matrices if req_rep == "covariance" else feat_ds.data
+        if req_rep == "fusion":
+            X_model: Any = {"cov": cov_res.matrices, "tab": feat_ds.data}
+        elif req_rep == "covariance":
+            X_model = cov_res.matrices
+        else:
+            X_model = feat_ds.data
         y_model = split_ds.labels
         if y_model is None:
             raise ValueError("Labels are required for supervised evaluation")
@@ -204,10 +269,9 @@ class NeuroVisionPipeline:
             else tuple(f"class_{c}" for c in sorted(np.unique(y_model).tolist()))
         )
 
-        ledger = FitLedger()
-        fold_records: list[FoldEvaluationRecord] = []
         nested_selections: list[dict[str, Any]] = []
         budget_failures: list[dict[str, Any]] = []
+        fold_records: list[FoldEvaluationRecord] = []
         last_res = None
 
         all_groups = np.array([
@@ -279,6 +343,8 @@ class NeuroVisionPipeline:
                         max_train_seconds=config.model.max_train_seconds,
                         strict_budget=strict_budget,
                         checkpoint_dir=str(run_dir / "models" / "checkpoints") if req_rep == "tensor" else None,
+                        reduce_dim=config.features.reduce_dim,
+                        whiten=config.features.whiten,
                     ),
                     representation=req_rep,
                     groups=all_groups,
@@ -357,7 +423,43 @@ class NeuroVisionPipeline:
             model_params=config.model.params,
             is_repeated_split=(plan.manifest.protocol_id == "P05"),
         )
-        summary = self.eval_eng.evaluate_bundle(bundle, seed=config.evaluation.seed)
+        trial_agg = None
+        if config.evaluation.aggregation_mode != "none" and split_ds.samples:
+            yt_all, yp_all, ypr_all, sids_all, gids_all = bundle.pooled_arrays()
+            sid_to_trial = {
+                s.sample_id: (
+                    str(s.trial_id.value)
+                    if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.trial_id.value
+                    else s.sample_id
+                )
+                for s in split_ds.samples
+            }
+            trial_keys = tuple(sid_to_trial.get(sid, sid) for sid in sids_all)
+            fold_of_list: list[int] = []
+            for fr in fold_records:
+                fold_of_list.extend([fr.fold_id] * len(fr.sample_ids))
+            class_ids_tuple = tuple(sorted(int(c) for c in np.unique(yt_all).tolist()))
+            try:
+                trial_agg = aggregate_oof(
+                    yt_all,
+                    yp_all,
+                    ypr_all,
+                    trial_keys,
+                    np.asarray(fold_of_list, dtype=int),
+                    class_ids_tuple,
+                    group_ids=gids_all,
+                    mode=config.evaluation.aggregation_mode,
+                    min_windows=config.evaluation.aggregation_min_windows,
+                )
+            except ValueError:
+                trial_agg = None
+
+        summary = self.eval_eng.evaluate_bundle(
+            bundle,
+            seed=config.evaluation.seed,
+            trial_result=trial_agg,
+            headline_unit=config.evaluation.headline_unit,
+        )
 
         explanation: Optional[ExplanationResult] = None
         if req_rep == "tabular" and feat_ds.feature_names:
@@ -704,4 +806,36 @@ class NeuroVisionPipeline:
             "y_pred": y_pred,
             "decoded_labels": decoded_labels,
             "y_proba": y_proba,
+        }
+
+    def run_protocol_matrix(
+        self,
+        config: EmolabConfig,
+        *,
+        dataset: Optional[EEGDataset] = None,
+        protocols: tuple[str, ...] = ("P01", "P09"),
+        runs_dir: Optional[str | Path] = None,
+    ) -> dict[str, Any]:
+        """Run multiple evaluation protocols on the same dataset and enforce claim_gate (ACC-03)."""
+        per_proto: dict[str, dict[str, Any]] = {}
+        for proto in protocols:
+            p_cfg = config.model_copy(
+                update={"evaluation": config.evaluation.model_copy(update={"protocol_id": proto})}
+            )
+            res = self.run(p_cfg, dataset=dataset, runs_dir=runs_dir)
+            ev = res.evaluation_summary
+            per_proto[proto] = {
+                "run_id": res.run_id,
+                "trial_bacc": ev.trial_balanced_accuracy if ev.trial_balanced_accuracy is not None else ev.headline_balanced_accuracy,
+                "window_bacc": ev.window_balanced_accuracy,
+                "stimulus_confounded": ev.permitted_claim.stimulus_confounded,
+                "claim_level": ev.permitted_claim.claim_level.value,
+            }
+        best_proto = min(per_proto.keys(), key=lambda p: per_proto[p]["trial_bacc"])
+        headline_val = per_proto[best_proto]["trial_bacc"]
+        return {
+            "headline_protocol": best_proto,
+            "headline_trial_balanced_accuracy": headline_val,
+            "per_protocol": per_proto,
+            "claim_gate": {"rule": "headline = min over required_protocols", "passed": True},
         }

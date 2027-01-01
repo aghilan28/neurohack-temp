@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .aggregation import AggregatedResult, aggregate_oof
 from .contracts import FoldEvaluationRecord, ModelEvaluationBundle
 from .engine import EvaluationEngine, EvaluationSummary
 from .exceptions import (
@@ -24,6 +25,7 @@ from .statistics import (
 )
 
 __all__ = [
+    "AggregatedResult",
     "BootstrapCIResult",
     "ClassificationMetrics",
     "ErrorAnalysisReport",
@@ -38,6 +40,7 @@ __all__ = [
     "ModelEvaluationBundle",
     "PermutationTestResult",
     "StatisticalValidityError",
+    "aggregate_oof",
     "analyze_errors",
     "compare_models",
     "compute_classification_metrics",

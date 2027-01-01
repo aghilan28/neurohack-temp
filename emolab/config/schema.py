@@ -79,6 +79,7 @@ class PreprocessingConfig(_StrictModel):
     reference: Optional[str] = None
     resample_hz: Optional[float] = Field(default=None, gt=0.0)
     qc_enabled: bool = True
+    qc: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_band(self) -> "PreprocessingConfig":
@@ -87,6 +88,11 @@ class PreprocessingConfig(_StrictModel):
             if lo <= 0 or hi <= lo:
                 raise ConfigError(f"Invalid preprocessing band_hz={self.band_hz}; require 0 < low < high")
         return self
+
+
+class SubjectNormConfig(_StrictModel):
+    mode: str = "none"  # none | zscore | robust | baseline_logratio
+    causal_prefix_windows: Optional[int] = Field(default=None, ge=1)
 
 
 class FeatureConfig(_StrictModel):
@@ -103,16 +109,23 @@ class FeatureConfig(_StrictModel):
     window_sec: float = Field(default=4.0, gt=0.0)
     overlap: float = Field(default=0.5, ge=0.0, lt=1.0)
     representation: str = "tabular"
+    subject_normalization: SubjectNormConfig = Field(default_factory=SubjectNormConfig)
+    freq: dict[str, Any] = Field(default_factory=dict)
+    time: dict[str, Any] = Field(default_factory=dict)
+    reduce_dim: Optional[int] = Field(default=None, ge=1)
+    whiten: bool = False
 
     @model_validator(mode="after")
     def _validate_features(self) -> "FeatureConfig":
-        allowed_families = {"rbp", "de", "hjorth", "spec_ent", "ratios", "moments"}
+        allowed_families = {
+            "rbp", "log_power", "rel_power", "de", "hjorth", "spec_ent", "ratios", "moments", "dasm", "rasm",
+        }
         bad_fam = [f for f in self.families if f not in allowed_families]
         if bad_fam:
             raise ConfigError(f"Unsupported feature families: {bad_fam}; allowed={sorted(allowed_families)}")
         if not self.families:
             raise ConfigError("features.families cannot be empty")
-        allowed_reps = {"tabular", "covariance", "tensor"}
+        allowed_reps = {"tabular", "covariance", "tensor", "fusion"}
         if self.representation not in allowed_reps:
             raise ConfigError(f"Unsupported features.representation={self.representation!r}; allowed={sorted(allowed_reps)}")
         return self
@@ -123,6 +136,12 @@ class EvaluationConfig(_StrictModel):
     group_key: Optional[str] = None
     n_splits: int = Field(default=5, ge=2)
     seed: int = Field(default=42, ge=0)
+    aggregation_mode: str = "mean_proba"  # none | mean_proba | median_proba | vote
+    aggregation_min_windows: int = Field(default=1, ge=1)
+    headline_unit: str = "trial"  # window | trial
+    required_protocols: tuple[str, ...] = ()
+    claim_gate: str = "standard"  # standard | strict
+    p09_stimulus_folds: Optional[int] = Field(default=None, ge=1)
 
 
 class ModelConfig(_StrictModel):

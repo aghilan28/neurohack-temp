@@ -28,6 +28,7 @@ class PermittedClaim(BaseModel):
     prohibited_claims: tuple[str, ...]
     warnings: tuple[str, ...] = ()
     exploratory_only: bool = False
+    stimulus_confounded: bool = False
 
 
 def derive_permitted_claim(
@@ -67,6 +68,7 @@ def derive_permitted_claim(
             allowed_axes=("subject_id",),
             prohibited_claims=("stimulus_generalization",) if shared_stimulus_uncontrolled else (),
             warnings=tuple(warnings),
+            stimulus_confounded=shared_stimulus_uncontrolled,
         )
 
     if executed_protocol == ProtocolID.P06_SESSION_DISJOINT and "session_id" in enforced_keys:

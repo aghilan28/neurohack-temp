@@ -1,4 +1,4 @@
-"""Deterministic frequency-domain (Welch PSD, band power, spectral entropy, DE) extractor."""
+"""Deterministic frequency-domain (Welch PSD, log band power, spectral entropy, per-band DE) extractor."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def _channel_labels(dataset: EEGDataset, n_ch: int) -> tuple[str, ...]:
 
 
 class FrequencyDomainExtractor(BaseFeatureExtractor):
-    """Extracts Welch PSD band powers, relative power, peak freq, spectral entropy, and Gaussian DE."""
+    """Extracts Welch PSD log band powers, relative power, peak freq, spectral entropy, and per-band DE."""
 
     metadata = ExtractorMetadata(
         extractor_id="frequency_domain",
@@ -55,7 +55,7 @@ class FrequencyDomainExtractor(BaseFeatureExtractor):
         requires_sfreq=True,
         requires_channels=False,
         learns_from_data=False,
-        description="Welch PSD band powers, spectral entropy, peak frequency, and Gaussian DE",
+        description="Welch PSD log band powers, spectral entropy, peak frequency, and per-band Gaussian DE",
     )
 
     def extract(
@@ -78,6 +78,9 @@ class FrequencyDomainExtractor(BaseFeatureExtractor):
                 )
 
         include_de = bool(cfg.get("include_differential_entropy", True))
+        de_mode = str(cfg.get("de_mode", "per_band" if include_de else "off"))
+        log_transform = bool(cfg.get("log_transform", True))
+        log_eps = float(cfg.get("log_eps", 1e-12))
         include_spec_ent = bool(cfg.get("include_spectral_entropy", True))
         include_peak_freq = bool(cfg.get("include_peak_frequency", True))
         psd_cfg = PSDConfig.model_validate(cfg.get("psd", {}))
@@ -95,16 +98,25 @@ class FrequencyDomainExtractor(BaseFeatureExtractor):
 
         ch_names = _channel_labels(dataset, n_ch)
         col_names: list[str] = []
+        col_families: list[str] = []
         for ch in ch_names:
             for bname in bands:
                 col_names.append(f"{ch}__freq__abs_power__{bname}")
+                col_families.append("rbp")
                 col_names.append(f"{ch}__freq__rel_power__{bname}")
+                col_families.append("rbp")
+                if de_mode == "per_band":
+                    col_names.append(f"{ch}__freq__de__{bname}")
+                    col_families.append("de")
             if include_peak_freq:
                 col_names.append(f"{ch}__freq__peak_freq")
+                col_families.append("rbp")
             if include_spec_ent:
                 col_names.append(f"{ch}__freq__spectral_entropy")
-            if include_de:
-                col_names.append(f"{ch}__freq__differential_entropy")
+                col_families.append("spec_ent")
+            if de_mode == "broadband":
+                col_names.append(f"{ch}__freq__de_broadband")
+                col_families.append("de")
 
         total_lo = min(lo for lo, _ in bands.values())
         total_hi = max(hi for _, hi in bands.values())
@@ -135,14 +147,20 @@ class FrequencyDomainExtractor(BaseFeatureExtractor):
                 if bmask.sum() == 0:
                     nan_col = np.full((n_ep, n_ch), np.nan, dtype=np.float64)
                     per_ch_cols.extend([nan_col, nan_col])
+                    if de_mode == "per_band":
+                        per_ch_cols.append(nan_col)
                     continue
                 bp = (
                     _integrate_trapz(psd[..., bmask], freqs[bmask], axis=-1)
                     if bmask.sum() >= 2
                     else np.sum(psd[..., bmask], axis=-1)
                 )
+                bp_safe = np.maximum(bp, log_eps)
+                bp_out = np.log10(bp_safe) if log_transform else bp
                 rp = np.where(tot_power > 0.0, bp / tot_power, np.nan)
-                per_ch_cols.extend([bp, rp])
+                per_ch_cols.extend([bp_out, rp])
+                if de_mode == "per_band":
+                    per_ch_cols.append(0.5 * np.log(2.0 * np.pi * np.e * bp_safe))
 
             if include_peak_freq:
                 if tot_mask.any():
@@ -165,7 +183,7 @@ class FrequencyDomainExtractor(BaseFeatureExtractor):
                     se = np.where(p_sum[..., 0] > 0.0, -np.sum(log_p, axis=-1) / math.log2(sub_p.shape[-1]), np.nan)
                 per_ch_cols.append(se)
 
-            if include_de:
+            if de_mode == "broadband":
                 var_val = np.var(arr, axis=-1)
                 de = np.where(var_val > 0.0, 0.5 * np.log(2.0 * np.pi * np.e * var_val), np.nan)
                 per_ch_cols.append(de)
@@ -177,12 +195,15 @@ class FrequencyDomainExtractor(BaseFeatureExtractor):
             extractor_id=self.metadata.extractor_id,
             matrix=mat,
             feature_names=tuple(col_names),
+            families=tuple(col_families),
             params={
                 "sfreq_hz": sfreq,
                 "bands_hz": bands,
                 "psd": psd_cfg.model_dump(),
                 "nperseg": nperseg,
                 "noverlap": noverlap,
+                "log_transform": log_transform,
+                "de_mode": de_mode,
                 "de_assumption": "gaussian",
             },
             learns_from_data=False,
