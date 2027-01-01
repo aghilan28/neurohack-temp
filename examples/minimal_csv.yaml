@@ -34,4 +34,3 @@ model:
 
 output:
   save_predictions: true
-  generate_figures: false

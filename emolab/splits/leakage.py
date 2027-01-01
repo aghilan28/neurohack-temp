@@ -20,6 +20,7 @@ class LeakageCheckReport(BaseModel):
 
     passed: bool
     checks_run: tuple[str, ...]
+    checks_not_implemented: tuple[str, ...] = ()
     violations: tuple[str, ...] = ()
 
 
@@ -94,7 +95,7 @@ def run_leakage_checks(
             if tr_hashes & te_hashes:
                 violations.append("L05: Identical continuous trial slices span train and test")
 
-    checks.extend(["L13_feature_no_labels", "L14_no_presplit_stats", "L16_claim_axes_subset"])
+    not_implemented = ("L13_feature_no_labels", "L14_no_presplit_stats", "L16_claim_axes_subset")
 
     # Ledger check if provided
     if ledger is not None:
@@ -109,5 +110,6 @@ def run_leakage_checks(
     return LeakageCheckReport(
         passed=len(violations) == 0,
         checks_run=tuple(checks),
+        checks_not_implemented=not_implemented,
         violations=tuple(violations),
     )

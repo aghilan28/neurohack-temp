@@ -118,11 +118,6 @@ class StructureSection(_StrictProfileModel):
         if v is not None and v not in {"single_file", "multi_subject", "multi_session", "mixed"}:
             raise ProfileValidationError(f"Invalid structure.organization: {v!r}")
         return v
-    @classmethod
-    def _check_rep(cls, v: Optional[str]) -> Optional[str]:
-        if v is not None and v not in {"continuous_eeg", "epoched_eeg", "pre_extracted_features"}:
-            raise ProfileValidationError(f"Invalid structure.representation: {v!r}")
-        return v
 
 
 class AxesSection(_StrictProfileModel):

@@ -81,5 +81,4 @@ model:
 output:
   runs_dir: null
   save_predictions: true
-  generate_figures: true
   submission_format: null

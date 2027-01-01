@@ -61,6 +61,8 @@ def cmd_run(
     *,
     run_id: Optional[str] = None,
     profile_path: Optional[str | Path] = None,
+    selection: str = "fixed",
+    selection_metric: str = "balanced_accuracy",
 ) -> dict:
     cfg = load_config(config_path, require_dataset_path=True)
     mapping = _mapping_from_config(cfg)
@@ -71,9 +73,22 @@ def cmd_run(
             config=cfg,
             mapping=mapping,
         )
-        res = NeuroVisionPipeline().run(cfg, dataset=adapt_res.normalization.dataset, run_id=run_id)
+        res = NeuroVisionPipeline().run(
+            cfg,
+            dataset=adapt_res.normalization.dataset,
+            run_id=run_id,
+            selection=selection,
+            selection_metric=selection_metric,
+            validation_evidence=adapt_res.validation_evidence,
+        )
     else:
-        res = NeuroVisionPipeline().run(cfg, mapping=mapping, run_id=run_id)
+        res = NeuroVisionPipeline().run(
+            cfg,
+            mapping=mapping,
+            run_id=run_id,
+            selection=selection,
+            selection_metric=selection_metric,
+        )
     ev = res.evaluation_summary
     headline_bacc = ev.pooled_metrics.balanced_accuracy if ev.pooled_is_oof else ev.mean_fold_balanced_accuracy
     headline_src = "pooled_oof" if ev.pooled_is_oof else "mean_fold"
@@ -140,11 +155,12 @@ def cmd_predict(
             )
         eff_sha = manifest_sha.strip().lower()
 
-    meta = load_model_artifact(
+    bundle = load_model_artifact(
         model_path,
         expected_sha256=eff_sha,
         trusted_local=allow_untrusted_artifact,
-    ).get("metadata", {})
+    )
+    meta = bundle.get("metadata", {})
     if cfg is not None:
         mapping = _mapping_from_config(cfg)
     else:
@@ -159,13 +175,7 @@ def cmd_predict(
         ).normalization.dataset
     else:
         ds = IngestionService().ingest(dataset_path, config=cfg, mapping=mapping, require_labels=False).dataset
-    out = NeuroVisionPipeline().predict(
-        model_path,
-        ds,
-        out_csv=out_csv,
-        expected_sha256=eff_sha,
-        trusted_local=allow_untrusted_artifact,
-    )
+    out = NeuroVisionPipeline().predict_from_artifact(bundle, ds, out_csv=out_csv)
     return {
         "model_id": out["model_id"],
         "n_samples": out["n_samples"],
@@ -243,6 +253,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("config_path")
     p_run.add_argument("--run-id", default=None)
     p_run.add_argument("--profile", default=None, help="Confirmed YAML dataset profile path")
+    p_run.add_argument("--selection", choices=["fixed", "nested"], default="fixed", help="Model selection strategy")
+    p_run.add_argument("--selection-metric", choices=["balanced_accuracy", "macro_f1"], default="balanced_accuracy")
 
     p_pred = sub.add_parser("predict", help="Run inference with a saved model artifact")
     p_pred.add_argument("model_path")
@@ -282,7 +294,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         elif args.command == "validate":
             print(json.dumps(cmd_validate(args.config_path, profile_path=args.profile), indent=2))
         elif args.command == "run":
-            print(json.dumps(cmd_run(args.config_path, run_id=args.run_id, profile_path=args.profile), indent=2))
+            print(json.dumps(cmd_run(
+                args.config_path,
+                run_id=args.run_id,
+                profile_path=args.profile,
+                selection=args.selection,
+                selection_metric=args.selection_metric,
+            ), indent=2))
         elif args.command == "predict":
             print(json.dumps(cmd_predict(
                 args.model_path,

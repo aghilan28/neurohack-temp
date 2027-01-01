@@ -341,24 +341,28 @@ def inspect_dataset_full(
     max_files: int = 10_000,
     max_depth: int = 16,
     max_struct_entries: int = 64,
+    discovery: Optional[DatasetDiscoveryResult] = None,
 ) -> DatasetInspectionReport:
     """Comprehensive Phase 2 dataset discovery, bounded structural inspection, and draft profile generation."""
     reg = registry or create_default_reader_registry()
-    try:
-        disc = discover_dataset(source, max_files=max_files, max_depth=max_depth, allow_empty=True)
-    except Exception as exc:
-        return DatasetInspectionReport(
-            dataset_summary={"dataset_root": str(source), "file_count": 0},
-            file_inventory=(),
-            file_role_classifications={},
-            supported_formats={},
-            unsupported_formats=(),
-            signal_characteristics={},
-            channel_info={},
-            sampling_info={},
-            ingestion_blockers=(str(exc),),
-            readiness_status=ReadinessStatus.INSPECTION_FAILED,
-        )
+    if discovery is not None:
+        disc = discovery
+    else:
+        try:
+            disc = discover_dataset(source, max_files=max_files, max_depth=max_depth, allow_empty=True)
+        except Exception as exc:
+            return DatasetInspectionReport(
+                dataset_summary={"dataset_root": str(source), "file_count": 0},
+                file_inventory=(),
+                file_role_classifications={},
+                supported_formats={},
+                unsupported_formats=(),
+                signal_characteristics={},
+                channel_info={},
+                sampling_info={},
+                ingestion_blockers=(str(exc),),
+                readiness_status=ReadinessStatus.INSPECTION_FAILED,
+            )
 
     if not disc.files:
         return DatasetInspectionReport(

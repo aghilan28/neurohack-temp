@@ -93,8 +93,13 @@ class NeuroVisionPipeline:
         mapping: Optional[SemanticMapping] = None,
         run_id: Optional[str] = None,
         runs_dir: Optional[str | Path] = None,
+        selection: str = "fixed",
+        selection_metric: str = "balanced_accuracy",
+        validation_evidence: Optional[Any] = None,
     ) -> RunResult:
         """Execute the full NeuroVision pipeline into an immutable ``runs/<run_id>/`` directory."""
+        if selection not in {"fixed", "nested"}:
+            raise ValueError(f"Unsupported selection mode {selection!r}; expected 'fixed' or 'nested'")
         base_runs = Path(runs_dir) if runs_dir else config.project.runs_dir
         if run_id is not None:
             _validate_run_id(run_id, base_runs)
@@ -195,6 +200,7 @@ class NeuroVisionPipeline:
 
         ledger = FitLedger()
         fold_records: list[FoldEvaluationRecord] = []
+        nested_selections: list[dict[str, Any]] = []
         last_res = None
 
         all_groups = np.array([
@@ -202,15 +208,62 @@ class NeuroVisionPipeline:
             for s in split_ds.samples
         ]) if split_ds.samples else None
 
+        if selection == "nested":
+            from emolab.models import select_best_model_nested
+            from sklearn.metrics import balanced_accuracy_score, f1_score
+
+            score_fn = (
+                (lambda yt, yp: float(f1_score(yt, yp, average="macro", zero_division=0)))
+                if selection_metric == "macro_f1"
+                else (lambda yt, yp: float(balanced_accuracy_score(yt, yp)))
+            )
+            eligible_same_rep = tuple(
+                r.model_id
+                for r in elig.results
+                if r.status in {ModelEligibilityStatus.ELIGIBLE, ModelEligibilityStatus.CONDITIONALLY_ELIGIBLE}
+                and self.model_reg.get_spec(r.model_id).required_representation == req_rep
+            )
+            sel_candidates = eligible_same_rep if eligible_same_rep else (model_id,)
+            sel_ds = feat_ds if req_rep == "tabular" else split_ds
+            if req_rep == "covariance":
+                sel_ds = EEGDataset(
+                    identity=split_ds.identity,
+                    representation_type=split_ds.representation_type,
+                    data=X_model,
+                    axes=("trials", "channels", "channels"),
+                    samples=split_ds.samples,
+                    labels=y_model,
+                    label_spec=split_ds.label_spec,
+                )
+        else:
+            sel_candidates = (model_id,)
+            sel_ds = feat_ds
+            score_fn = None
+
         for b in plan.manifest.folds:
             ctx = FoldContext(b, ledger=ledger, dataset_fingerprint=plan.manifest.dataset_fingerprint, config_fingerprint=cfg_fp)
+            fold_model_id = model_id
+            if selection == "nested" and score_fn is not None:
+                n_inner = max(2, min(3, len(b.train_indices) // 2))
+                sel_res = select_best_model_nested(
+                    candidate_ids=sel_candidates,
+                    dataset=sel_ds,
+                    outer_ctx=ctx,
+                    score_fn=score_fn,
+                    representation=req_rep,
+                    n_inner_splits=n_inner,
+                    seed=config.evaluation.seed,
+                    pipeline=self.train_pipe,
+                )
+                fold_model_id = sel_res.selected_model_id
+                nested_selections.append(sel_res.model_dump(mode="json"))
             f_res = self.train_pipe.fit_predict(
                 X=X_model,
                 y=y_model,
                 fold_ctx=ctx,
                 cfg=FoldTrainingConfig(
-                    model_id=model_id,
-                    model_params=config.model.params,
+                    model_id=fold_model_id,
+                    model_params=config.model.params if fold_model_id == model_id else {},
                     device=config.model.device,
                     seed=config.evaluation.seed,
                     max_train_seconds=config.model.max_train_seconds,
@@ -310,6 +363,20 @@ class NeuroVisionPipeline:
         (run_dir / "splits" / "fit_ledger.json").write_text(
             json.dumps([e.model_dump(mode="json") for e in ledger.entries], indent=2), encoding="utf-8"
         )
+        if validation_evidence is not None:
+            from emolab.ingest.adaptability_pipeline import AdaptabilityPipeline, DatasetValidationLevel
+
+            ap = AdaptabilityPipeline()
+            ev_rec = validation_evidence
+            if leakage_reports and all(r.get("passed") for r in leakage_reports):
+                ev_rec = ap.advance_validation_level(ev_rec, DatasetValidationLevel.L4_PROCESSING_COMPATIBILITY)
+                if not ledger.rejected_entries() and len(ledger.entries) > 0:
+                    ev_rec = ap.advance_validation_level(ev_rec, DatasetValidationLevel.L5_MODEL_COMPATIBILITY)
+                    if summary.dataset_fingerprint and summary.config_fingerprint:
+                        ev_rec = ap.advance_validation_level(ev_rec, DatasetValidationLevel.L6_SCIENTIFIC_EVALUATION)
+            (run_dir / "validation_evidence.json").write_text(
+                ev_rec.model_dump_json(indent=2), encoding="utf-8"
+            )
         prep_payload = {
             "dataset_id": split_ds.identity.dataset_id,
             "dataset_fingerprint": plan.manifest.dataset_fingerprint,
@@ -414,7 +481,15 @@ class NeuroVisionPipeline:
                 y_proba=ypr,
                 allow_duplicate_ids=(plan.manifest.protocol_id == "P05"),
             )
-        extra_manifest = {"dl_checkpoint": last_res.checkpoint_path} if last_res.checkpoint_path else None
+        extra_manifest: dict[str, Any] = {}
+        if last_res.checkpoint_path:
+            extra_manifest["dl_checkpoint"] = last_res.checkpoint_path
+        if nested_selections:
+            extra_manifest["nested_selection"] = {
+                "metric": selection_metric,
+                "candidates": list(sel_candidates),
+                "folds": nested_selections,
+            }
         report_art = self.report_gen.write_run_reports(
             run_dir,
             summary,
@@ -422,7 +497,7 @@ class NeuroVisionPipeline:
             model_artifact_path=str(model_path.relative_to(run_dir).as_posix()),
             model_artifact_sha256=artifact_sha,
             artifact_policy=artifact_policy,
-            extra_manifest=extra_manifest,
+            extra_manifest=extra_manifest or None,
         )
 
         return RunResult(
@@ -456,6 +531,16 @@ class NeuroVisionPipeline:
             trusted_local=trusted_local,
             allow_legacy_v1=allow_legacy_v1,
         )
+        return self.predict_from_artifact(bundle, dataset, out_csv=out_csv)
+
+    def predict_from_artifact(
+        self,
+        bundle: dict[str, Any],
+        dataset: EEGDataset,
+        *,
+        out_csv: Optional[str | Path] = None,
+    ) -> dict[str, Any]:
+        """Run reproducible label-free inference from an already-loaded model artifact bundle."""
         model = bundle["model"]
         imputer = bundle.get("imputer")
         scaler = bundle.get("scaler")

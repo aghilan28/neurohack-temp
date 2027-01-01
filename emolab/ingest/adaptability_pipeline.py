@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict
 
@@ -103,7 +103,12 @@ class AdaptabilityPipeline:
 
         passed: list[DatasetValidationLevel] = []
         disc = self.discovery.discover(source)
-        inspection = inspect_dataset_full(source, mode=InspectionMode.STRUCTURAL, include_draft_profile=False)
+        inspection = inspect_dataset_full(
+            source,
+            mode=InspectionMode.STRUCTURAL,
+            include_draft_profile=False,
+            discovery=disc,
+        )
         passed.append(DatasetValidationLevel.L1_FILE_COMPATIBILITY)
 
         interp = self.interpreter.interpret(disc, config=config, mapping=mapping, profile=eff_profile)
@@ -130,6 +135,68 @@ class AdaptabilityPipeline:
                     f"Protocol {config.evaluation.protocol_id} requires known subject_id on all samples (L3 withheld)",
                     context={"protocol_id": config.evaluation.protocol_id, "failed_level": "L3"},
                 )
+
+        if eff_profile and eff_profile.metadata.metadata_files:
+            import pandas as pd
+            from .exceptions import MetadataJoinError
+            from .harmonization import JoinSpec, execute_metadata_join
+
+            root_dir = Path(disc.root_path) if Path(disc.root_path).is_dir() else Path(disc.root_path).parent
+            join_reports: list[dict[str, Any]] = []
+            for m_rel in eff_profile.metadata.metadata_files:
+                m_path = (root_dir / m_rel).resolve()
+                if not m_path.is_relative_to(root_dir.resolve()):
+                    raise MetadataJoinError(f"Metadata file escapes dataset root: {m_rel!r}")
+                if not m_path.exists():
+                    raise MetadataJoinError(f"Declared metadata file not found: {m_rel!r}")
+                sep = "\t" if m_path.suffix.lower() == ".tsv" else ","
+                meta_df = pd.read_csv(m_path, sep=sep)
+                if eff_profile.metadata.join_keys:
+                    jkey = eff_profile.metadata.join_keys[0]
+                    rec_rows = []
+                    for s in norm.dataset.samples:
+                        val = getattr(s, jkey, None)
+                        if val is not None and hasattr(val, "value"):
+                            rec_rows.append({jkey: val.value})
+                        else:
+                            rec_rows.append({jkey: s.sample_id})
+                    _, jrep = execute_metadata_join(
+                        rec_rows,
+                        meta_df,
+                        JoinSpec(
+                            recording_key=jkey,
+                            metadata_key=jkey,
+                            cardinality="one_to_many",
+                            allow_unused_metadata=True,
+                        ),
+                    )
+                    join_reports.append({"file": m_rel, **jrep.model_dump(mode="json")})
+            if join_reports:
+                ds_old = norm.dataset
+                ds_with_joins = type(ds_old)(
+                    identity=ds_old.identity,
+                    representation_type=ds_old.representation_type,
+                    data=ds_old.data,
+                    axes=ds_old.axes,
+                    sampling_frequency=ds_old.sampling_frequency,
+                    units=ds_old.units,
+                    channels=ds_old.channels,
+                    feature_names=ds_old.feature_names,
+                    samples=ds_old.samples,
+                    labels=ds_old.labels,
+                    label_spec=ds_old.label_spec,
+                    preprocessing_state=ds_old.preprocessing_state,
+                    provenance=ds_old.provenance,
+                    metadata={**ds_old.metadata, "metadata_joins": join_reports},
+                    allow_nonfinite=ds_old.allow_nonfinite,
+                )
+                norm = NormalizationResult(
+                    dataset=ds_with_joins,
+                    compatibility=norm.compatibility,
+                    validation=norm.validation,
+                    provenance=norm.provenance,
+                )
+
         passed.append(DatasetValidationLevel.L3_INGESTION_CORRECTNESS)
 
         evidence = ValidationEvidenceRecord(

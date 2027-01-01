@@ -141,7 +141,6 @@ class ModelConfig(_StrictModel):
 class OutputConfig(_StrictModel):
     runs_dir: Optional[Path] = None
     save_predictions: bool = True
-    generate_figures: bool = True
     submission_format: Optional[str] = None
     refit_on_all_data: bool = False
 

@@ -149,3 +149,81 @@ def test_profile_validation_draft_generation_and_cli(tmp_path: Path):
     out = cmd_inspect(csv_p, full=True, draft_profile=cli_prof)
     assert cli_prof.exists()
     assert out["draft_profile"]["draft"] is True
+
+
+def test_invalid_structure_representation_rejected():
+    with pytest.raises(ProfileValidationError, match="structure.representation"):
+        validate_dataset_profile(
+            {"schema_version": PROFILE_SCHEMA_VERSION, "structure": {"representation": "bogus_rep"}}
+        )
+
+
+def test_valid_structure_representation_accepted():
+    for rep in ("continuous_eeg", "epoched_eeg", "pre_extracted_features"):
+        prof = validate_dataset_profile(
+            {"schema_version": PROFILE_SCHEMA_VERSION, "structure": {"representation": rep}}
+        )
+        assert prof.structure.representation == rep
+
+
+def test_every_profile_validator_is_registered():
+    from emolab.ingest import profile as profile_mod
+
+    checked = 0
+    for obj in vars(profile_mod).values():
+        if isinstance(obj, type) and issubclass(obj, profile_mod.BaseModel) and obj is not profile_mod.BaseModel:
+            registered = (
+                set(obj.__pydantic_decorators__.field_validators.keys())
+                | {d.func.__name__ for d in obj.__pydantic_decorators__.field_validators.values()}
+                | set(obj.__pydantic_decorators__.model_validators.keys())
+                | {d.func.__name__ for d in obj.__pydantic_decorators__.model_validators.values()}
+            )
+            for attr_name in obj.__dict__:
+                if attr_name.startswith("_check_"):
+                    checked += 1
+                    assert attr_name in registered, f"{obj.__name__}.{attr_name} is not registered as a validator"
+    assert checked > 0
+
+
+def test_discovery_runs_once_per_ingest(tmp_path: Path, monkeypatch):
+    from emolab.ingest import adaptability_pipeline as ap_mod
+    from emolab.ingest import inspection as insp_mod
+
+    csv_p = tmp_path / "feat.csv"
+    csv_p.write_text("subject_id,f1,f2,label\nS1,1.0,2.0,0\nS2,3.0,4.0,1\n", encoding="utf-8")
+    calls = 0
+    orig_discover = insp_mod.discover_dataset
+
+    def counting_discover(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_discover(*args, **kwargs)
+
+    monkeypatch.setattr(insp_mod, "discover_dataset", counting_discover)
+    pipe = ap_mod.AdaptabilityPipeline()
+    orig_boundary_discover = pipe.discovery.discover
+
+    def counting_boundary_discover(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_boundary_discover(*args, **kwargs)
+
+    monkeypatch.setattr(pipe.discovery, "discover", counting_boundary_discover)
+    prof = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "structure": {"representation": "pre_extracted_features"},
+        "identities": {"subject_source": "subject_id"},
+        "labels": {"field_or_column": "label"},
+    })
+    pipe.ingest(csv_p, profile=prof, require_confirmed_profile=False)
+    assert calls == 1
+
+
+def test_log_level_applied():
+    import logging
+
+    from emolab.config import configure_logging, get_settings
+
+    level = get_settings().log_level
+    logger = configure_logging(level)
+    assert logger.level == getattr(logging, level.upper())

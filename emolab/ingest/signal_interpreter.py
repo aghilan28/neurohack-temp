@@ -434,7 +434,32 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
         mapping: Optional[SemanticMapping] = None,
         profile: Optional[DatasetProfileConfig] = None,
     ) -> InterpretationResult:
-        candidates = discovery.files if discovery.is_single_file else discovery.candidate_data_files
+        import fnmatch
+        from .discovery import FileRole
+
+        if discovery.is_single_file:
+            candidates = list(discovery.files)
+        else:
+            role_signal = [
+                f for f in discovery.candidate_data_files
+                if f.role in {
+                    FileRole.RAW_EEG,
+                    FileRole.PREPROCESSED_EEG,
+                    FileRole.PRE_EXTRACTED_FEATURES,
+                    FileRole.UNRECOGNIZED,
+                }
+            ]
+            candidates = role_signal if role_signal else list(discovery.candidate_data_files)
+            if profile and profile.files.ignored_patterns:
+                candidates = [
+                    f for f in candidates
+                    if not any(fnmatch.fnmatch(f.relative_path, pat) for pat in profile.files.ignored_patterns)
+                ]
+            if profile and profile.files.signal_patterns:
+                candidates = [
+                    f for f in candidates
+                    if any(fnmatch.fnmatch(f.relative_path, pat) for pat in profile.files.signal_patterns)
+                ]
         if not candidates:
             raise InterpretationError(f"No candidate data files found under {discovery.root_path}")
 
@@ -478,6 +503,39 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                             f"Invalid extracted trials in {entry.relative_path}: {list(report.errors)}",
                             context={"file": entry.relative_path, "errors": list(report.errors)},
                         )
+                    # Extract optional MATLAB event/marker/stim/trig metadata into ExtractedTrial.event_info
+                    extracted_events: dict[str, Any] = {}
+                    if isinstance(extracted, dict):
+                        for ek, ev in extracted.items():
+                            if any(tok in ek.lower() for tok in ("stim", "event", "marker", "trig")):
+                                if isinstance(ev, np.ndarray):
+                                    extracted_events[ek] = ev.reshape(-1).tolist() if ev.size <= 256 else ev.shape
+                                else:
+                                    extracted_events[ek] = ev
+                    if not extracted_events and entry.extension == ".mat":
+                        try:
+                            from scipy.io import loadmat as _loadmat
+
+                            _raw_m = _loadmat(entry.path, squeeze_me=True, struct_as_record=False)
+                            for ek, ev in _raw_m.items():
+                                if ek.startswith("__"):
+                                    continue
+                                if any(tok in ek.lower() for tok in ("stim", "event", "marker", "trig")):
+                                    if isinstance(ev, np.ndarray):
+                                        extracted_events[ek] = ev.tolist() if ev.size <= 256 else ev.shape
+                                    else:
+                                        extracted_events[ek] = ev
+                        except Exception:
+                            pass
+                    if extracted_events:
+                        from dataclasses import replace as _dc_replace_ev
+
+                        tc = TrialCollection(
+                            trials=tuple(
+                                _dc_replace_ev(t, event_info={**t.event_info, **extracted_events})
+                                for t in tc.trials
+                            ),
+                        )
                     trial_collections[entry.relative_path] = tc
                     notes.append(f"{entry.relative_path}: extracted {len(tc.trials)} trials (variable_length={tc.has_variable_lengths})")
                     if not tc.has_variable_lengths and len(set(tc.channel_counts)) == 1:
@@ -513,6 +571,7 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                                 "variable_length": tc.has_variable_lengths,
                                 "trial_boundaries": trial_bounds,
                                 "trial_ids": tuple(t.trial_id for t in tc.trials),
+                                **({"event_info": extracted_events} if extracted_events else {}),
                             },
                             provenance=prov,
                         )
@@ -546,7 +605,11 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                 from dataclasses import replace as _dc_replace
                 from .readers import create_default_reader_registry
 
-                rdr, _ = create_default_reader_registry().select_for_file(entry.path)
+                reg = create_default_reader_registry()
+                if profile and profile.signals.reader_id:
+                    rdr = reg.get(profile.signals.reader_id)
+                else:
+                    rdr, _ = reg.select_for_file(entry.path)
                 pld = rdr.read(entry.path)
                 eff_arr_key = (
                     (mapping.array_key if mapping else None)

@@ -31,6 +31,10 @@ class TrainingError(ModelError):
     """Raised when model fitting fails."""
 
 
+class TrainingBudgetExceeded(TrainingError):
+    """Raised when fold training exceeds configured max_train_seconds."""
+
+
 class RiemannianNumericalError(ModelError):
     """Raised when SPD covariance matrices fail symmetry, finiteness, or PD checks."""
 

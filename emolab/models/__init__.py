@@ -42,6 +42,7 @@ from .exceptions import (
     ModelUnavailableError,
     ModelValidationError,
     RiemannianNumericalError,
+    TrainingBudgetExceeded,
     TrainingError,
 )
 from .pipeline import FoldPredictionResult, FoldTrainingConfig, FoldTrainingPipeline
@@ -87,6 +88,7 @@ __all__ = [
     "ShallowConvNetModel",
     "ShrinkageLDAModel",
     "TORCH_AVAILABLE",
+    "TrainingBudgetExceeded",
     "TrainingError",
     "XGBOOST_AVAILABLE",
     "XGBoostModel",

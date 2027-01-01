@@ -16,6 +16,7 @@ from emolab.splits import FoldContext, OperationCategory
 from .base import BaseEmotionModel, ModelRegistry
 from .dl_contracts import DLTrainingConfig
 from .dl_trainer import PyTorchTrainer
+from .exceptions import TrainingBudgetExceeded
 from .registry import create_default_model_registry
 
 
@@ -140,6 +141,17 @@ class FoldTrainingPipeline:
         )
         elapsed = time.perf_counter() - t0
         exceeded = bool(cfg.max_train_seconds is not None and elapsed > cfg.max_train_seconds)
+        if exceeded:
+            raise TrainingBudgetExceeded(
+                f"Training for model {cfg.model_id!r} exceeded max_train_seconds={cfg.max_train_seconds}s "
+                f"(elapsed={elapsed:.3f}s)",
+                context={
+                    "model_id": cfg.model_id,
+                    "fold_id": fold_ctx.boundary.fold_id,
+                    "training_seconds": elapsed,
+                    "max_train_seconds": cfg.max_train_seconds,
+                },
+            )
 
         return FoldPredictionResult(
             fold_id=fold_ctx.boundary.fold_id,

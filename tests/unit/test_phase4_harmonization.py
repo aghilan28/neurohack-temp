@@ -13,7 +13,6 @@ from emolab.contracts import (
     Field,
     FieldState,
     OperationStatus,
-    RepresentationType,
     TaskType,
 )
 from emolab.features import FeatureEngine
@@ -21,21 +20,15 @@ from emolab.ingest import (
     ChannelCompatibilityError,
     CompatibilityValidationError,
     DatasetProfileConfig,
-    DefaultCompatibilityValidator,
     IdentityConflictError,
     IdentityOverride,
-    InterpretationResult,
     JoinSpec,
     MappingValidationError,
     MetadataJoinError,
-    RawPayload,
     SemanticMapping,
     TargetTransformSpec,
-    UniversalCanonicalNormalizer,
-    UniversalMetadataLabelResolver,
     apply_target_transform,
     build_preprocessing_state_from_profile,
-    discover_dataset,
     execute_metadata_join,
     harmonize_channels,
     resolve_identities,
@@ -184,25 +177,17 @@ def test_preprocessing_history_and_end_to_end_canonical_normalization(tmp_path: 
     assert ps_known.notch_status == OperationStatus.NOT_PERFORMED
     assert ps_known.reference_scheme == "average"
 
-    # End-to-end: InterpretationResult -> UniversalMetadataLabelResolver -> CompatibilityValidator -> CanonicalNormalizer -> FeatureEngine
-    dummy_f = tmp_path / "sub-01_eeg.npz"
-    dummy_f.write_bytes(b"placeholder")
-    disc = discover_dataset(dummy_f)
+    # End-to-end: Real NPZ on disk -> IngestionService().ingest_with_profile(...) -> FeatureEngine
+    from emolab.ingest import IngestionService
 
     rng = np.random.default_rng(11)
-    pld = RawPayload(
-        source_path=str(dummy_f),
-        physical_format="NPZ",
-        reader_id="numpy_npz",
-        data=rng.normal(size=(4, 3, 64)),
-        sampling_frequency=Field.known(128.0),
-        channel_labels=Field.known(("C4", "C3", "ECG")),
-        raw_metadata={"continuous_ratings": {"valence": np.array([2.0, 4.5, 6.0, 8.0])}},
-    )
-    interp = InterpretationResult(
-        discovery=disc,
-        payloads=(pld,),
-        proposed_representation=RepresentationType.EPOCHED_EEG,
+    eeg_p = tmp_path / "sub-01_eeg.npz"
+    np.savez(
+        eeg_p,
+        X=rng.normal(size=(4, 3, 64)),
+        valence=np.array([2.0, 4.5, 6.0, 8.0]),
+        sfreq=np.array(128.0),
+        channels=np.array(["C4", "C3", "ECG"]),
     )
     prof = DatasetProfileConfig.model_validate({
         "schema_version": "1.0.0",
@@ -214,18 +199,17 @@ def test_preprocessing_history_and_end_to_end_canonical_normalization(tmp_path: 
         "channels": {"names": ("C4", "C3", "ECG")},
         "channel_policy": {"selected_channels": ("C3", "C4"), "channel_types": {"C3": "eeg", "C4": "eeg", "ECG": "ecg"}},
         "identities": {"filename_regex": r"(sub-\d+)"},
+        "labels": {"label_type": "continuous_rating", "rating_dimensions": ("valence",)},
         "preprocessing": {"filtered": True, "referenced": "average"},
     })
-    resolved = UniversalMetadataLabelResolver().resolve(
-        interp,
+    res = IngestionService().ingest_with_profile(
+        eeg_p,
         profile=prof,
-        mapping=SemanticMapping(require_labels=True),
+        mapping=SemanticMapping(array_key="X", require_labels=True),
         target_transform=TargetTransformSpec(source_dimension="valence", threshold=5.0),
         channel_policy="select",
     )
-    compat = DefaultCompatibilityValidator().validate(resolved)
-    norm = UniversalCanonicalNormalizer().normalize(resolved, compat)
-    ds = norm.dataset
+    ds = res.normalization.dataset
 
     assert ds.data.shape == (4, 2, 64)
     assert [c.original_label for c in ds.channels] == ["C3", "C4"]
@@ -233,13 +217,27 @@ def test_preprocessing_history_and_end_to_end_canonical_normalization(tmp_path: 
     assert ds.labels.tolist() == [0, 0, 1, 1]
     assert np.array_equal(ds.metadata["continuous_ratings"]["valence"], np.array([2.0, 4.5, 6.0, 8.0]))
     assert ds.preprocessing_state.bandpass_status == OperationStatus.UNKNOWN
-    assert ds.provenance.transformation_history == ("resolve_metadata_and_labels", "normalize_to_eeg_dataset")
+    assert "resolve_metadata_and_labels" in ds.provenance.transformation_history
+    assert "normalize_to_eeg_dataset" in ds.provenance.transformation_history
 
     # Downstream intelligence engine compatibility check
     feat_ds, _ = FeatureEngine().extract_tabular(ds)
     assert feat_ds.data.shape[0] == 4
 
-    # Incompatible sfreq rejected
-    prof_bad_sf = prof.model_copy(update={"sampling": prof.sampling.model_copy(update={"sfreq_hz": 256.0})})
+    # Incompatible sfreq rejected via the real ingestion path (real FIF header = 128 Hz vs profile = 256 Hz)
+    import mne
+
+    raw_fif = mne.io.RawArray(rng.normal(size=(2, 128)) * 1e-5, mne.create_info(["C3", "C4"], 128.0, "eeg"))
+    fif_p = tmp_path / "sub-01_bad_sf_raw.fif"
+    raw_fif.save(fif_p, overwrite=True, verbose=False)
+    prof_bad_sf = DatasetProfileConfig.model_validate({
+        "schema_version": "1.0.0",
+        "draft": False,
+        "confirmed_by_user": True,
+        "dataset": {"dataset_id": "harm_ds_bad_sf", "version": "1.0"},
+        "structure": {"representation": "continuous_eeg"},
+        "sampling": {"sfreq_hz": 256.0, "units": "V"},
+        "channels": {"names": ("C3", "C4")},
+    })
     with pytest.raises(CompatibilityValidationError, match="Sampling frequency mismatch"):
-        UniversalMetadataLabelResolver().resolve(interp, profile=prof_bad_sf)
+        IngestionService().ingest_with_profile(fif_p, profile=prof_bad_sf)

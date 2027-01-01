@@ -788,7 +788,7 @@ class UniversalCanonicalNormalizer(CanonicalNormalizer):
                 f"Refusing canonical normalization for incompatible ResolutionResult: {list(compatibility.errors)}",
                 context={"errors": list(compatibility.errors), "checks": compatibility.checks},
             )
-        from emolab.tracking import compute_dataset_fingerprint
+        from emolab.tracking import compute_dataset_fingerprint, hash_array
 
         prov = append_provenance_step(
             resolved.provenance,
@@ -812,6 +812,15 @@ class UniversalCanonicalNormalizer(CanonicalNormalizer):
             metadata=resolved.metadata,
             allow_nonfinite=resolved.allow_nonfinite,
         )
+        extra_meta: dict[str, Any] = {"dataset_fingerprint": compute_dataset_fingerprint(ds)}
+        if ds.data.ndim >= 2 and ds.data.shape[0] == len(ds.samples):
+            extra_meta["recording_checksums"] = [hash_array(ds.data[i]) for i in range(len(ds.samples))]
+        elif ds.data.ndim == 2 and isinstance(ds.metadata.get("trial_boundaries"), (list, tuple)):
+            tbounds = ds.metadata["trial_boundaries"]
+            if len(tbounds) == len(ds.samples):
+                extra_meta["recording_checksums"] = [
+                    hash_array(ds.data[:, int(tb[1]):int(tb[2])]) for tb in tbounds
+                ]
         ds = EEGDataset(
             identity=ds.identity,
             representation_type=ds.representation_type,
@@ -826,7 +835,7 @@ class UniversalCanonicalNormalizer(CanonicalNormalizer):
             label_spec=ds.label_spec,
             preprocessing_state=ds.preprocessing_state,
             provenance=ds.provenance,
-            metadata={**ds.metadata, "dataset_fingerprint": compute_dataset_fingerprint(ds)},
+            metadata={**ds.metadata, **extra_meta},
             allow_nonfinite=ds.allow_nonfinite,
         )
         validation = ds.validate()
