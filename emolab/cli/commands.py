@@ -25,21 +25,55 @@ def _load_bundle(run_dir: Path) -> ModelEvaluationBundle:
     return ModelEvaluationBundle.model_validate_json(bundle_p.read_text(encoding="utf-8"))
 
 
-def cmd_inspect(dataset_path: str | Path) -> dict:
-    profile = IngestionService().inspect(dataset_path)
+def cmd_inspect(
+    dataset_path: str | Path,
+    *,
+    full: bool = False,
+    draft_profile: Optional[str | Path] = None,
+) -> dict:
+    svc = IngestionService()
+    if full or draft_profile is not None:
+        rep = svc.inspect_full(dataset_path, include_draft_profile=True)
+        if draft_profile is not None:
+            svc.write_draft_profile(dataset_path, draft_profile)
+        return rep.model_dump(mode="json")
+    profile = svc.inspect(dataset_path)
     return profile.model_dump()
 
 
-def cmd_validate(config_path: str | Path) -> dict:
+def cmd_validate(config_path: str | Path, *, profile_path: Optional[str | Path] = None) -> dict:
     cfg = load_config(config_path, require_dataset_path=True)
-    proposal = IngestionService().validate(cfg.dataset.path, config=cfg)
+    svc = IngestionService()
+    if profile_path is not None:
+        res = svc.ingest_with_profile(cfg.dataset.path, profile_path=profile_path, config=cfg, mapping=_mapping_from_config(cfg))
+        return {
+            "config_valid": True,
+            "profile_confirmed": True,
+            "dataset_path": str(cfg.dataset.path),
+            "validation_evidence": res.validation_evidence.model_dump(mode="json"),
+        }
+    proposal = svc.validate(cfg.dataset.path, config=cfg)
     return {"config_valid": True, "dataset_path": str(cfg.dataset.path), "mapping_proposal": proposal.model_dump()}
 
 
-def cmd_run(config_path: str | Path, *, run_id: Optional[str] = None) -> dict:
+def cmd_run(
+    config_path: str | Path,
+    *,
+    run_id: Optional[str] = None,
+    profile_path: Optional[str | Path] = None,
+) -> dict:
     cfg = load_config(config_path, require_dataset_path=True)
     mapping = _mapping_from_config(cfg)
-    res = NeuroVisionPipeline().run(cfg, mapping=mapping, run_id=run_id)
+    if profile_path is not None:
+        adapt_res = IngestionService().ingest_with_profile(
+            cfg.dataset.path,
+            profile_path=profile_path,
+            config=cfg,
+            mapping=mapping,
+        )
+        res = NeuroVisionPipeline().run(cfg, dataset=adapt_res.normalization.dataset, run_id=run_id)
+    else:
+        res = NeuroVisionPipeline().run(cfg, mapping=mapping, run_id=run_id)
     ev = res.evaluation_summary
     headline_bacc = ev.pooled_metrics.balanced_accuracy if ev.pooled_is_oof else ev.mean_fold_balanced_accuracy
     headline_src = "pooled_oof" if ev.pooled_is_oof else "mean_fold"
@@ -189,13 +223,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_insp = sub.add_parser("inspect", help="Inspect a dataset path")
     p_insp.add_argument("dataset_path")
+    p_insp.add_argument("--full", action="store_true", help="Emit full Phase 2 inspection report and draft profile")
+    p_insp.add_argument("--draft-profile", default=None, help="Write reviewable draft YAML profile to path")
 
     p_val = sub.add_parser("validate", help="Validate config and dataset mapping")
     p_val.add_argument("config_path")
+    p_val.add_argument("--profile", default=None, help="Confirmed YAML dataset profile path")
 
     p_run = sub.add_parser("run", help="Run full NeuroVision pipeline from YAML config")
     p_run.add_argument("config_path")
     p_run.add_argument("--run-id", default=None)
+    p_run.add_argument("--profile", default=None, help="Confirmed YAML dataset profile path")
 
     p_pred = sub.add_parser("predict", help="Run inference with a saved model artifact")
     p_pred.add_argument("model_path")
@@ -230,11 +268,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "inspect":
-            print(json.dumps(cmd_inspect(args.dataset_path), indent=2))
+            print(json.dumps(cmd_inspect(args.dataset_path, full=args.full, draft_profile=args.draft_profile), indent=2))
         elif args.command == "validate":
-            print(json.dumps(cmd_validate(args.config_path), indent=2))
+            print(json.dumps(cmd_validate(args.config_path, profile_path=args.profile), indent=2))
         elif args.command == "run":
-            print(json.dumps(cmd_run(args.config_path, run_id=args.run_id), indent=2))
+            print(json.dumps(cmd_run(args.config_path, run_id=args.run_id, profile_path=args.profile), indent=2))
         elif args.command == "predict":
             print(json.dumps(cmd_predict(
                 args.model_path,

@@ -22,6 +22,7 @@ from emolab.contracts import (
 )
 from emolab.tracking import full_sha256_bytes
 
+from .adaptability_pipeline import AdaptabilityIngestionResult, AdaptabilityPipeline
 from .adapters import (
     AdapterRegistry,
     MappingProposal,
@@ -31,7 +32,15 @@ from .adapters import (
 from .detection import RepresentationConfidence, RepresentationDetectionResult, detect_representation
 from .discovery import DatasetDiscoveryResult, discover_dataset
 from .exceptions import AmbiguousRepresentationError, IngestionValidationError
-from .inspection import DatasetProfile, InspectionMode, inspect_dataset
+from .harmonization import IdentityOverride, TargetTransformSpec
+from .inspection import (
+    DatasetInspectionReport,
+    DatasetProfile,
+    InspectionMode,
+    inspect_dataset,
+    inspect_dataset_full,
+)
+from .profile import DatasetProfileConfig, generate_draft_profile, save_dataset_profile
 from .mapping import merge_semantic_mappings, semantic_mapping_from_config
 from .readers import ReaderRegistry, create_default_reader_registry
 
@@ -70,6 +79,62 @@ class IngestionService:
     ) -> DatasetProfile:
         """Inspect a dataset without creating an experiment run."""
         return inspect_dataset(source, mode=mode, registry=self.readers)
+
+    def inspect_full(
+        self,
+        source: str | Path,
+        *,
+        mode: InspectionMode = InspectionMode.STRUCTURAL,
+        include_draft_profile: bool = True,
+    ) -> DatasetInspectionReport:
+        """Run full Phase 2 discovery, bounded structural inspection, and draft profile generation."""
+        return inspect_dataset_full(
+            source,
+            mode=mode,
+            registry=self.readers,
+            include_draft_profile=include_draft_profile,
+        )
+
+    def write_draft_profile(
+        self,
+        source: str | Path,
+        out_path: str | Path,
+        *,
+        mode: InspectionMode = InspectionMode.STRUCTURAL,
+    ) -> DatasetProfileConfig:
+        """Inspect ``source`` and write a reviewable draft YAML profile to ``out_path``."""
+        rep = self.inspect_full(source, mode=mode, include_draft_profile=False)
+        draft = generate_draft_profile(rep)
+        save_dataset_profile(draft, out_path)
+        return draft
+
+    def ingest_with_profile(
+        self,
+        source: str | Path,
+        *,
+        profile: Optional[DatasetProfileConfig] = None,
+        profile_path: Optional[str | Path] = None,
+        config: Optional[EmolabConfig] = None,
+        mapping: Optional[SemanticMapping] = None,
+        overrides: tuple[IdentityOverride, ...] = (),
+        target_transform: Optional[TargetTransformSpec] = None,
+        channel_policy: str = "strict",
+        allow_positional_identity: bool = False,
+        require_confirmed_profile: bool = True,
+    ) -> AdaptabilityIngestionResult:
+        """Ingest and normalize a dataset governed by a confirmed YAML Dataset Profile."""
+        return AdaptabilityPipeline().ingest(
+            source,
+            profile=profile,
+            profile_path=profile_path,
+            config=config,
+            mapping=mapping,
+            overrides=overrides,
+            target_transform=target_transform,
+            channel_policy=channel_policy,
+            allow_positional_identity=allow_positional_identity,
+            require_confirmed_profile=require_confirmed_profile,
+        )
 
     def validate(
         self,

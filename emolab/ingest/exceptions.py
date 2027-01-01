@@ -61,3 +61,23 @@ class IngestionValidationError(IngestionError):
 
 class UnsafeDatasetError(IngestionError):
     """Raised when untrusted input violates safety policies (e.g. pickle/object arrays)."""
+
+
+class InterpretationError(IngestionError):
+    """Raised when structural dataset interpretation fails or is ambiguous."""
+
+
+class CompatibilityValidationError(IngestionError):
+    """Raised when interpreted/resolved data fails canonical compatibility checks."""
+
+
+class IdentityConflictError(MappingValidationError):
+    """Raised when multiple identity sources disagree without an explicit override."""
+
+
+class MetadataJoinError(MappingValidationError):
+    """Raised when an explicit metadata table join fails key, type, or cardinality checks."""
+
+
+class ChannelCompatibilityError(CompatibilityValidationError):
+    """Raised when channel names, order, types, or selection violate the declared channel policy."""

@@ -73,7 +73,26 @@ Required CSV columns for `examples/minimal_csv.yaml` (`examples/sample_features.
 
 ---
 
-## 4. Security & Known Limitations
+## 4. Dataset Adaptability & Profile Onboarding
+
+For unfamiliar EEG datasets, NeuroVision provides a 5-stage profile-governed adaptability workflow (`emolab.ingest.AdaptabilityPipeline`) feeding into `EEGDataset`:
+
+```powershell
+# 1. Run full structural inspection and generate a reviewable draft YAML profile
+.\.venv\Scripts\python.exe -m emolab inspect path\to\dataset --full --draft-profile draft_profile.yaml
+
+# 2. Review & confirm draft_profile.yaml (set draft: false and confirmed_by_user: true), then validate
+.\.venv\Scripts\python.exe -m emolab validate path\to\config.yaml --profile draft_profile.yaml
+
+# 3. Run the intelligence engine using the confirmed profile
+.\.venv\Scripts\python.exe -m emolab run path\to\config.yaml --profile draft_profile.yaml --run-id adapt_run
+```
+
+**Validation Levels:** `L1` (file compatibility), `L2` (structural interpretation), `L3` (ingestion correctness), `L4` (processing compatibility), `L5` (model compatibility), `L6` (scientific evaluation).
+
+---
+
+## 5. Security & Known Limitations
 
 - **Artifact Deserialization:** Joblib/pickle deserialization is **denied by default** (`trusted_local=False`). Run-generated models include a `<model_path>.sha256` sidecar, which is only accepted when explicitly requested via `--trust-run-sidecar` and verified against the run's `manifest.json`. External artifacts require `--trusted-sha256 <sha256>` (or explicit `--allow-untrusted-artifact`).
 - **Known Limitations:** See [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) for current optional-dependency, real-EEG dataset validation, and platform status.
