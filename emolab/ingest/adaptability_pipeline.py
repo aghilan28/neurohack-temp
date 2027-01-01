@@ -112,6 +112,20 @@ class AdaptabilityPipeline:
         passed.append(DatasetValidationLevel.L1_FILE_COMPATIBILITY)
 
         interp = self.interpreter.interpret(disc, config=config, mapping=mapping, profile=eff_profile)
+        # BLK-35: apply declared signals.adapter_id (verify compatibility against payloads)
+        if eff_profile and eff_profile.signals.adapter_id:
+            from .adapters import create_default_adapter_registry
+            from .exceptions import CompatibilityValidationError
+
+            adp_reg = create_default_adapter_registry()
+            chosen_adp = adp_reg.get(eff_profile.signals.adapter_id)
+            for pld in interp.payloads:
+                if not chosen_adp.can_adapt(pld):
+                    raise CompatibilityValidationError(
+                        f"Declared signals.adapter_id={eff_profile.signals.adapter_id!r} cannot adapt "
+                        f"payload {pld.source_path!r} (format={pld.physical_format!r})",
+                        context={"adapter_id": eff_profile.signals.adapter_id, "format": pld.physical_format},
+                    )
         passed.append(DatasetValidationLevel.L2_STRUCTURAL_INTERPRETATION)
 
         resolved = self.resolver.resolve(
@@ -228,7 +242,59 @@ class AdaptabilityPipeline:
                             f"Declared sidecar/label file {f_entry.relative_path!r} could not be parsed: {exc}"
                         ) from exc
             if sidecar_meta:
+                from .harmonization import resolve_labels_and_targets
+
                 ds_old = norm.dataset
+                new_labels = ds_old.labels
+                new_lspec = ds_old.label_spec
+                # BLK-36: use sidecar labels as the actual label source when dataset labels are absent
+                # or when labels.source explicitly points to a sidecar/label file.
+                use_sidecar_labels = (
+                    ds_old.labels is None
+                    or (eff_profile.labels.source in sidecar_meta)
+                    or bool(eff_profile.files.label_patterns)
+                )
+                if use_sidecar_labels:
+                    sc_name = eff_profile.labels.source if eff_profile.labels.source in sidecar_meta else next(iter(sidecar_meta))
+                    sc_obj = sidecar_meta[sc_name]
+                    raw_sc_labels: Optional[list[Any]] = None
+                    if isinstance(sc_obj, dict):
+                        # CSV/TSV oriented as dict[col, list]
+                        if all(isinstance(v, list) for v in sc_obj.values()):
+                            lbl_col = eff_profile.labels.field_or_column or "label"
+                            if lbl_col in sc_obj:
+                                if "subject_id" in sc_obj and len(sc_obj["subject_id"]) == len(sc_obj[lbl_col]):
+                                    lut = dict(zip(map(str, sc_obj["subject_id"]), sc_obj[lbl_col]))
+                                    raw_sc_labels = [
+                                        lut.get(str(s.subject_id.value))
+                                        for s in ds_old.samples
+                                    ]
+                                elif len(sc_obj[lbl_col]) == len(ds_old.samples):
+                                    raw_sc_labels = list(sc_obj[lbl_col])
+                        else:
+                            # JSON dict mapping subject_id or sample_id -> label
+                            raw_sc_labels = [
+                                sc_obj.get(str(s.subject_id.value))
+                                if str(s.subject_id.value) in sc_obj
+                                else sc_obj.get(s.sample_id)
+                                for s in ds_old.samples
+                            ]
+                    if raw_sc_labels is not None:
+                        eff_map_sc = mapping
+                        if eff_profile.labels.class_mapping and (eff_map_sc is None or not eff_map_sc.label_mapping):
+                            eff_map_sc = (eff_map_sc or SemanticMapping()).model_copy(
+                                update={"label_mapping": dict(eff_profile.labels.class_mapping)}
+                            )
+                        sc_lbl_arr, sc_lspec, _ = resolve_labels_and_targets(
+                            raw_sc_labels,
+                            mapping=eff_map_sc,
+                            require_labels=False,
+                            label_source=f"sidecar:{sc_name}",
+                            missing_policy=eff_profile.labels.missing_policy,
+                        )
+                        if sc_lbl_arr is not None:
+                            new_labels = sc_lbl_arr
+                            new_lspec = sc_lspec
                 ds_sc = type(ds_old)(
                     identity=ds_old.identity,
                     representation_type=ds_old.representation_type,
@@ -239,8 +305,8 @@ class AdaptabilityPipeline:
                     channels=ds_old.channels,
                     feature_names=ds_old.feature_names,
                     samples=ds_old.samples,
-                    labels=ds_old.labels,
-                    label_spec=ds_old.label_spec,
+                    labels=new_labels,
+                    label_spec=new_lspec,
                     preprocessing_state=ds_old.preprocessing_state,
                     provenance=ds_old.provenance,
                     metadata={**ds_old.metadata, "sidecar_labels": sidecar_meta},

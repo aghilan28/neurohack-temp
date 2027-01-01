@@ -550,3 +550,90 @@ def test_mat_parsed_once(tmp_path: Path, monkeypatch):
     assert calls == 1
     assert interp.payloads[0].raw_metadata.get("events", {}).get("markers") == [1, 2]
 
+
+def test_blk34_labels_missing_policy_enforced(tmp_path: Path):
+    """BLK-34: labels.missing_policy enforces 'error', 'drop', and rejects unknown policies."""
+    from emolab.ingest.exceptions import MappingValidationError
+
+    csv_p = tmp_path / "miss_lbl.csv"
+    csv_p.write_text("subject_id,f1,f2,label\nS1,1.0,2.0,0\nS2,3.0,4.0,\nS3,5.0,6.0,1\n", encoding="utf-8")
+
+    prof_err = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "draft": False,
+        "confirmed_by_user": True,
+        "structure": {"representation": "pre_extracted_features"},
+        "identities": {"subject_source": "subject_id"},
+        "labels": {"field_or_column": "label", "missing_policy": "error"},
+    })
+    with pytest.raises(MappingValidationError, match="missing_policy='error'"):
+        AdaptabilityPipeline().ingest(csv_p, profile=prof_err)
+
+    prof_drop = DatasetProfileConfig.model_validate({
+        **prof_err.model_dump(),
+        "labels": {"field_or_column": "label", "missing_policy": "drop"},
+    })
+    res = AdaptabilityPipeline().ingest(csv_p, profile=prof_drop)
+    assert res.normalization.dataset.data.shape == (2, 2)
+    assert res.normalization.dataset.labels.tolist() == [0, 1]
+    assert [s.subject_id.value for s in res.normalization.dataset.samples] == ["S1", "S3"]
+
+    prof_bad = DatasetProfileConfig.model_validate({
+        **prof_err.model_dump(),
+        "labels": {"field_or_column": "label", "missing_policy": "bogus"},
+    })
+    with pytest.raises(MappingValidationError, match="Unsupported labels.missing_policy"):
+        AdaptabilityPipeline().ingest(csv_p, profile=prof_bad)
+
+
+def test_blk35_profile_adapter_id_applied(tmp_path: Path):
+    """BLK-35: profile signals.adapter_id is actually checked against payload compatibility."""
+    from emolab.ingest.exceptions import CompatibilityValidationError
+
+    csv_p = tmp_path / "tab.csv"
+    csv_p.write_text("subject_id,f1,f2,label\nS1,1.0,2.0,0\nS2,3.0,4.0,1\n", encoding="utf-8")
+
+    prof_ok = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "draft": False,
+        "confirmed_by_user": True,
+        "structure": {"representation": "pre_extracted_features"},
+        "signals": {"adapter_id": "tabular_features"},
+        "identities": {"subject_source": "subject_id"},
+        "labels": {"field_or_column": "label"},
+    })
+    res = AdaptabilityPipeline().ingest(csv_p, profile=prof_ok)
+    assert res.normalization.dataset.data.shape == (2, 2)
+
+    prof_mismatch = DatasetProfileConfig.model_validate({
+        **prof_ok.model_dump(),
+        "signals": {"adapter_id": "container_eeg"},
+    })
+    with pytest.raises(CompatibilityValidationError, match="cannot adapt"):
+        AdaptabilityPipeline().ingest(csv_p, profile=prof_mismatch)
+
+
+def test_blk36_sidecar_labels_become_actual_dataset_labels(tmp_path: Path):
+    """BLK-36: sidecar labels populate ds.labels and ds.label_spec when CSV has no labels."""
+    root = tmp_path / "ds_sc_lbls"
+    root.mkdir()
+    (root / "features.csv").write_text("subject_id,f1,f2\nS1,1.0,2.0\nS2,3.0,4.0\n", encoding="utf-8")
+    (root / "labels_sidecar.json").write_text(json.dumps({"S1": "calm", "S2": "excited"}), encoding="utf-8")
+    prof = DatasetProfileConfig.model_validate({
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "draft": False,
+        "confirmed_by_user": True,
+        "dataset": {"dataset_id": "sc_lbl_ds"},
+        "structure": {"representation": "pre_extracted_features"},
+        "files": {"signal_patterns": ("features.csv",), "sidecar_patterns": ("labels_sidecar.json",)},
+        "identities": {"subject_source": "subject_id"},
+        "labels": {"source": "labels_sidecar.json", "class_mapping": {"calm": 0, "excited": 1}},
+    })
+    res = AdaptabilityPipeline().ingest(root, profile=prof)
+    ds = res.normalization.dataset
+    assert ds.labels is not None
+    assert ds.labels.tolist() == [0, 1]
+    assert ds.label_spec is not None
+    assert ds.label_spec.label_source == "sidecar:labels_sidecar.json"
+
+

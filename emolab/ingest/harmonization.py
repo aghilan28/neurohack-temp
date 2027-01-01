@@ -321,8 +321,13 @@ def resolve_labels_and_targets(
     continuous_ratings: Optional[dict[str, np.ndarray]] = None,
     require_labels: bool = False,
     label_source: str = "resolved",
+    missing_policy: str = "error",
 ) -> tuple[Optional[np.ndarray], Optional[LabelSpec], dict[str, np.ndarray]]:
     """Resolve discrete labels, non-zero-indexed codes, continuous ratings, or missing inference labels."""
+    if missing_policy not in {"error", "drop", "allow_missing"}:
+        raise MappingValidationError(
+            f"Unsupported labels.missing_policy={missing_policy!r}; expected one of ('error', 'drop', 'allow_missing')"
+        )
     ratings_out: dict[str, np.ndarray] = dict(continuous_ratings or {})
     if target_transform is not None:
         if target_transform.source_dimension not in ratings_out:
@@ -339,12 +344,31 @@ def resolve_labels_and_targets(
                 target_name=first_dim,
                 task_type=TaskType.CONTINUOUS_REGRESSION,
                 label_source=label_source,
-                missing_policy=MissingLabelPolicy.ERROR,
+                missing_policy=MissingLabelPolicy(missing_policy) if missing_policy != "allow_missing" else MissingLabelPolicy.KEEP,
             )
             return None, lspec, ratings_out
-        if require_labels:
+        if require_labels and missing_policy != "allow_missing":
             raise MappingValidationError("Supervised dataset requires labels, but none were resolved")
         return None, None, ratings_out
+
+    def _is_missing_lbl(v: Any) -> bool:
+        if v is None:
+            return True
+        if isinstance(v, (float, np.floating)) and np.isnan(v):
+            return True
+        if isinstance(v, str) and v.strip().lower() in {"", "nan", "none", "null", "na"}:
+            return True
+        return False
+
+    if any(_is_missing_lbl(v) for v in raw_labels):
+        if missing_policy == "error":
+            raise MappingValidationError(
+                f"Missing label values detected in {label_source!r} with missing_policy='error'"
+            )
+        if missing_policy == "drop":
+            raw_labels = [v for v in raw_labels if not _is_missing_lbl(v)]
+            if not raw_labels:
+                raise MappingValidationError(f"All labels were missing in {label_source!r} after applying missing_policy='drop'")
 
     # Discrete / non-zero-indexed / string labels
     if mapping and mapping.label_mapping:
@@ -713,6 +737,22 @@ class UniversalMetadataLabelResolver(MetadataLabelResolver):
             sample_offset += n_obs
 
             raw_lbls = pld.raw_metadata.get("labels")
+            eff_missing_policy = profile.labels.missing_policy if profile else "error"
+            if raw_lbls is not None and eff_missing_policy == "drop":
+                def _is_miss(v: Any) -> bool:
+                    return (
+                        v is None
+                        or (isinstance(v, (float, np.floating)) and np.isnan(v))
+                        or (isinstance(v, str) and v.strip().lower() in {"", "nan", "none", "null", "na"})
+                    )
+                keep_idx = [i for i, v in enumerate(raw_lbls) if not _is_miss(v)]
+                if len(keep_idx) < len(raw_lbls):
+                    if rep != RepresentationType.CONTINUOUS_EEG and data.shape[0] == len(raw_lbls):
+                        data = data[keep_idx]
+                    n_prev = len(all_samples)
+                    tail = all_samples[n_prev - len(raw_lbls):]
+                    all_samples = all_samples[:n_prev - len(raw_lbls)] + [tail[i] for i in keep_idx]
+                    raw_lbls = [raw_lbls[i] for i in keep_idx]
             cont_ratings = pld.raw_metadata.get("continuous_ratings")
             labels_arr, lspec, ratings_out = resolve_labels_and_targets(
                 raw_lbls,
@@ -721,6 +761,7 @@ class UniversalMetadataLabelResolver(MetadataLabelResolver):
                 continuous_ratings=cont_ratings,
                 require_labels=req_lbls,
                 label_source=Path(pld.source_path).name if pld.source_path else "payload",
+                missing_policy=eff_missing_policy,
             )
             if labels_arr is not None:
                 all_labels.append(labels_arr)

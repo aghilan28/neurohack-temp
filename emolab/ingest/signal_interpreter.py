@@ -744,6 +744,7 @@ class UniversalDatasetInterpreter(DatasetInterpreter):
                 "role_overrides": _role_overrides,
                 "missing_label_policy": _missing_policy,
                 "organization": profile.structure.organization if profile else None,
+                "adapter_id": eff_adapter_id,
             },
             provenance=prov,
         )
