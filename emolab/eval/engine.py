@@ -46,6 +46,7 @@ class EvaluationSummary(BaseModel):
     headline_balanced_accuracy: float = 0.0
     n_trials: Optional[int] = None
     n_windows_excluded: int = 0
+    aggregation_dropped_trials: int = 0
     evaluation_warnings: tuple[str, ...] = ()
     bootstrap_ci: Optional[BootstrapCIResult] = None
     permutation_test: Optional[PermutationTestResult] = None

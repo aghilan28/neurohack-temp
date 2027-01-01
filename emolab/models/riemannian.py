@@ -26,7 +26,8 @@ def validate_spd_batch(X: np.ndarray, *, atol: float = 1e-10) -> np.ndarray:
     finite_bad = np.flatnonzero(~np.isfinite(X).all(axis=(1, 2)))
     if finite_bad.size:
         raise RiemannianNumericalError(f"Covariance matrix at index {int(finite_bad[0])} contains NaN or Inf")
-    sym_bad = np.flatnonzero(np.abs(X - X.transpose(0, 2, 1)).max(axis=(1, 2)) > atol)
+    sym_tol = atol * np.abs(X).max(axis=(1, 2)).clip(min=1.0)
+    sym_bad = np.flatnonzero(np.abs(X - X.transpose(0, 2, 1)).max(axis=(1, 2)) > sym_tol)
     if sym_bad.size:
         raise RiemannianNumericalError(f"Covariance matrix at index {int(sym_bad[0])} is not symmetric")
     eigvals = np.linalg.eigvalsh(0.5 * (X + X.transpose(0, 2, 1)))
@@ -90,6 +91,7 @@ def per_subject_recenter(covs: np.ndarray, subject_ids: np.ndarray | tuple[str, 
         mask = subj_arr == sid
         inv_sqrt = _inv_sqrt_spd(_log_euclidean_mean(covs[mask]))
         out[mask] = inv_sqrt @ covs[mask] @ inv_sqrt
+    out = 0.5 * (out + out.transpose(0, 2, 1))
     return out
 
 

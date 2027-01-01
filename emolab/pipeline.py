@@ -638,6 +638,8 @@ class NeuroVisionPipeline:
             is_input_collapsed=is_input_collapsed,
             n_trials_after_aggregation=n_trials_after_aggregation,
         )
+        if aggregation_dropped_trials > 0:
+            summary = summary.model_copy(update={"aggregation_dropped_trials": aggregation_dropped_trials})
 
         agg_diag = None
         if trial_agg is not None and summary.window_balanced_accuracy is not None and summary.trial_balanced_accuracy is not None:
@@ -1041,6 +1043,7 @@ class NeuroVisionPipeline:
                         t_keys_pred.append(f"{sp}::{ss}::{s.trial_id.value}")
                     else:
                         t_keys_pred.append(s.sample_id)
+                # Label consistency check skipped during prediction (labels unavailable)
                 agg_p = aggregate_features(X, tuple(t_keys_pred), reducer=agg_reducer, min_windows=agg_min_win)
                 X = agg_p.X
                 actual_names = tuple(f"{n}__mean" for n in actual_names) + tuple(f"{n}__std" for n in actual_names)

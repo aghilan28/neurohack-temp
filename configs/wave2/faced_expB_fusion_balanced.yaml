@@ -46,9 +46,9 @@ evaluation:
   protocol_id: P09
   n_splits: 5
   seed: 42
-  aggregation_mode: mean_feature
+  aggregation_mode: none  # Covariance/fusion paths do not support mean_feature aggregation; results are window-level.
   aggregation_min_windows: 2
-  headline_unit: trial
+  headline_unit: window
   required_protocols: []
   claim_gate: strict
   workers: 4

@@ -85,6 +85,7 @@ class ReportGenerator:
             "## Aggregate Pooled Metrics",
             f"- Headline ({summary.headline_unit}): `{summary.headline_balanced_accuracy}`",
             f"- Trial-level balanced accuracy: `{summary.trial_balanced_accuracy}` (n_trials={summary.n_trials})",
+            f"- Trials dropped (< min_windows): `{summary.aggregation_dropped_trials}`",
             f"- Subject-macro balanced accuracy: `{summary.subject_macro_balanced_accuracy}`",
             f"- Stimulus-macro balanced accuracy: `{summary.stimulus_macro_balanced_accuracy}`",
             f"- Window-level balanced accuracy: `{win_line}`",
