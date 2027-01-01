@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from emolab.config import EmolabConfig
+from emolab.config import EmolabConfig, get_logger
 from emolab.contracts import EEGDataset, RepresentationType
 from emolab.tracking import config_fingerprint
 
@@ -16,6 +16,8 @@ from .matrix import build_feature_dataset
 from .tensor import TensorConfig, TensorPreparer, TensorResult
 from .time_domain import TimeDomainExtractor
 from .validation import validate_feature_dataset
+
+_logger = get_logger(__name__)
 
 
 def _filter_extracted_by_families(ef: ExtractedFeatures, families: tuple[str, ...]) -> ExtractedFeatures:

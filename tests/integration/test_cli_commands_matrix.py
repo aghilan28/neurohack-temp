@@ -637,3 +637,89 @@ def test_blk36_sidecar_labels_become_actual_dataset_labels(tmp_path: Path):
     assert ds.label_spec.label_source == "sidecar:labels_sidecar.json"
 
 
+def test_nv02_container_preloaded_data_reports_si_volts(tmp_path: Path):
+    """NV-02: FoundationContainerReader.read() reports SI Volts ('V') matching MNE get_data()."""
+    import mne
+    from emolab.ingest.readers.foundation_reader import FoundationContainerReader
+
+    raw = mne.io.RawArray(np.ones((2, 256)) * 1e-5, mne.create_info(["C3", "C4"], 128.0, "eeg"))
+    fif_p = tmp_path / "sub-000_task-test_eeg.fif"
+    raw.save(fif_p, overwrite=True, verbose=False)
+    pld = FoundationContainerReader().read(fif_p)
+    assert pld.channel_units.value == ("V", "V")
+    assert "header_channel_units" in pld.raw_metadata
+
+
+def test_nv01_recording_boundaries_preserve_subject_ids_on_windowing():
+    """NV-01: WindowingEngine.segment respects recording_boundaries across concatenated recordings."""
+    from emolab.contracts import ChannelMeta, DatasetIdentity, EEGDataset, Field, RepresentationType, SampleRef
+    from emolab.prep import WindowingConfig, WindowingEngine
+
+    chs = (ChannelMeta(index=0, original_label="C3"), ChannelMeta(index=1, original_label="C4"))
+    ds = EEGDataset(
+        identity=DatasetIdentity(dataset_id="multi_cont", dataset_version="1.0"),
+        representation_type=RepresentationType.CONTINUOUS_EEG,
+        data=np.ones((2, 200), dtype=np.float64),
+        axes=("channels", "time"),
+        sampling_frequency=Field.known(50.0),
+        units=Field.known("V"),
+        channels=chs,
+        samples=(
+            SampleRef(sample_id="s0", subject_id=Field.known("sub-000"), session_id=Field.missing("x"), trial_id=Field.missing("x")),
+            SampleRef(sample_id="s1", subject_id=Field.known("sub-001"), session_id=Field.missing("x"), trial_id=Field.missing("x")),
+        ),
+        metadata={"recording_boundaries": (("sub-000", 0, 100), ("sub-001", 100, 200))},
+    )
+    w_res = WindowingEngine().segment(ds, WindowingConfig(window_sec=1.0))
+    subjs = [s.subject_id.value for s in w_res.dataset.samples]
+    assert subjs == ["sub-000", "sub-000", "sub-001", "sub-001"]
+
+
+def test_bids_events_tsv_and_heterogeneous_sfreq_dir_run(tmp_path: Path):
+    """BIDS *_events.tsv + heterogeneous sfreq directory runs end-to-end through emolab run."""
+    import mne
+
+    bids_root = tmp_path / "bids_faced"
+    bids_root.mkdir()
+    (bids_root / "participants.tsv").write_text("participant_id\tage\tsex\nsub-000\t21\tF\n", encoding="utf-8")
+    rng = np.random.default_rng(123)
+    for idx, sf in enumerate((128.0, 128.0, 256.0)):
+        subj = f"sub-{idx:03d}"
+        eeg_dir = bids_root / subj / "eeg"
+        eeg_dir.mkdir(parents=True)
+        (bids_root / subj / f"{subj}_scans.tsv").write_text("filename\tacq_time\n", encoding="utf-8")
+        n_samp = int(12.0 * sf)
+        raw = mne.io.RawArray(rng.normal(scale=1e-5, size=(3, n_samp)), mne.create_info(["F3", "C3", "Cz"], sf, "eeg"))
+        raw.save(eeg_dir / f"{subj}_task-emo_eeg.fif", overwrite=True, verbose=False)
+        (eeg_dir / f"{subj}_task-emo_events.tsv").write_text(
+            "onset\tduration\ttrial_type\tbinary_label\tvideo_index\n"
+            "0.5\t0.0\tExperiment start\tn/a\tn/a\n"
+            "1.0\t4.5\tClipA\tnegative\t1\n"
+            "6.5\t4.5\tClipB\tpositive\t2\n",
+            encoding="utf-8",
+        )
+
+    cfg = {
+        "project": {"runs_dir": str(tmp_path / "runs")},
+        "dataset": {"path": str(bids_root), "dataset_id": "bids_faced_mini", "representation": "continuous_eeg"},
+        "signal": {"powerline_hz": 50.0},
+        "preprocessing": {"resample_hz": 128.0, "band_hz": [1.0, 40.0], "reference": "average"},
+        "features": {"window_sec": 2.0, "overlap": 0.5},
+        "labels": {
+            "target_field": "binary_label",
+            "task_type": "binary_classification",
+            "class_names": ["negative", "positive"],
+        },
+        "evaluation": {"protocol_id": "P01", "n_splits": 3, "seed": 42},
+        "model": {"model_id": "L1_LOGREG"},
+    }
+    cfg_p = tmp_path / "bids_cfg.yaml"
+    cfg_p.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+    out = cmd_run(cfg_p, run_id="bids_smoke")
+    assert out["claim_level"] == "subject_generalization"
+    assert Path(out["run_dir"], "evaluation_report.json").exists()
+    assert Path(out["run_dir"], "manifest.json").exists()
+
+
+

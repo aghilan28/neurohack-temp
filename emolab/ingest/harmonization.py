@@ -779,6 +779,15 @@ class UniversalMetadataLabelResolver(MetadataLabelResolver):
         merged_meta = {**interpretation.metadata, "continuous_ratings": merged_ratings, "source_files": source_files}
         if len(interpretation.payloads) == 1 and "trial_boundaries" in interpretation.payloads[0].raw_metadata:
             merged_meta["trial_boundaries"] = interpretation.payloads[0].raw_metadata["trial_boundaries"]
+        elif len(all_data) > 1 and rep == RepresentationType.CONTINUOUS_EEG:
+            rec_bounds: list[tuple[Optional[str], int, int]] = []
+            offset = 0
+            for idx_rec, arr_rec in enumerate(all_data):
+                n_s = int(arr_rec.shape[1])
+                subj_v = all_samples[idx_rec].subject_id.value if idx_rec < len(all_samples) else None
+                rec_bounds.append((str(subj_v) if subj_v else None, offset, offset + n_s))
+                offset += n_s
+            merged_meta["recording_boundaries"] = tuple(rec_bounds)
 
         if profile and profile.channels.count is not None and len(ref_channels or ()) != profile.channels.count:
             from .profile import ProfileValidationError

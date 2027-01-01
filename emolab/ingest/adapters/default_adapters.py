@@ -142,8 +142,81 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
                     trial_id=Field.known(str(sidecar.get("trial_id", "t0")), source="sidecar") if "trial_id" in sidecar else Field.missing("no trial_id"),
                 )
             ]
+        elif not samples and payload.source_path:
+            import re as _re
 
-        has_event_supervision = bool(payload.annotations and mapping.label_mapping and label_spec is not None)
+            m_sub = _re.search(r"(sub-[A-Za-z0-9]+)", str(payload.source_path))
+            m_ses = _re.search(r"(ses-[A-Za-z0-9]+)", str(payload.source_path))
+            if m_sub:
+                samples = [
+                    SampleRef(
+                        sample_id=f"{ds_id}_rec0",
+                        subject_id=Field.known(m_sub.group(1), source="bids_path"),
+                        session_id=Field.known(m_ses.group(1), source="bids_path") if m_ses else Field.missing("no session_id"),
+                        trial_id=Field.missing("continuous_recording"),
+                    )
+                ]
+
+        # Generic BIDS *_events.tsv support: if no embedded annotations matched, check sibling *_events.tsv
+        resolved_lbl_map: dict[str, int] = dict(mapping.label_mapping) if mapping.label_mapping else {}
+        if not matched and payload.source_path:
+            import re as _re
+
+            src_p = Path(payload.source_path)
+            ev_cand = Path(_re.sub(r"_(?:eeg|ieeg|meg)\.[^.]+$", "_events.tsv", str(src_p)))
+            if not ev_cand.exists():
+                evs = sorted(src_p.parent.glob("*_events.tsv"))
+                ev_cand = evs[0] if len(evs) == 1 else ev_cand
+            lbl_col = mapping.label_field or (config.labels.target_field if config else None)
+            if ev_cand.exists() and (lbl_col or mapping.label_mapping):
+                ev_df = pd.read_csv(ev_cand, sep="\t")
+                col = lbl_col if (lbl_col and lbl_col in ev_df.columns) else ("trial_type" if "trial_type" in ev_df.columns else None)
+                if col and "onset" in ev_df.columns and "duration" in ev_df.columns:
+                    n_samp = payload.data.shape[1]
+                    sf = float(sfreq.value) if sfreq.value else None
+                    valid_rows: list[dict[str, object]] = []
+                    seen_tokens: set[str] = set()
+                    for row_idx, row in ev_df.iterrows():
+                        try:
+                            onset_v = float(row["onset"])
+                            dur_v = float(row["duration"])
+                        except (TypeError, ValueError):
+                            continue
+                        if not np.isfinite(onset_v) or not np.isfinite(dur_v) or dur_v <= 0.0:
+                            continue
+                        if sf is not None and onset_v * sf > n_samp:
+                            continue
+                        raw_tok = row[col]
+                        if pd.isna(raw_tok):
+                            continue
+                        tok = normalize_label_token(raw_tok)
+                        if not tok or tok in {"n/a", "na", "nan", "none"}:
+                            continue
+                        if resolved_lbl_map and tok not in {normalize_label_token(k) for k in resolved_lbl_map}:
+                            continue
+                        seen_tokens.add(tok)
+                        stim_val = row["video_index"] if "video_index" in ev_df.columns and not pd.isna(row["video_index"]) else f"ev_{row_idx}"
+                        valid_rows.append({
+                            "onset_sec": onset_v,
+                            "duration_sec": dur_v,
+                            "description": tok,
+                            "trial_id": f"{src_p.stem}_ev{row_idx}",
+                            "stimulus_id": str(stim_val),
+                        })
+                    if valid_rows:
+                        if not resolved_lbl_map:
+                            resolved_lbl_map = {t: i for i, t in enumerate(sorted(seen_tokens))}
+                        else:
+                            resolved_lbl_map = {normalize_label_token(k): int(v) for k, v in resolved_lbl_map.items()}
+                        matched = valid_rows
+                        _, label_spec = resolve_labels(
+                            [str(r["description"]) for r in matched],
+                            SemanticMapping(label_mapping=resolved_lbl_map, label_field=col),
+                            label_source=f"bids_events:{ev_cand.name}",
+                            target_name=col,
+                        )
+
+        has_event_supervision = bool(matched and resolved_lbl_map and label_spec is not None)
         if mapping.require_labels and labels_arr is None and not has_event_supervision:
             raise MappingValidationError(
                 f"Supervised ingestion of {Path(payload.source_path).name} requires usable labels, "
@@ -153,7 +226,7 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
         meta_dict: dict[str, object] = {"annotations": payload.annotations, "raw_metadata": payload.raw_metadata}
         if has_event_supervision:
             meta_dict["event_annotations"] = matched
-            meta_dict["label_mapping_resolved"] = dict(mapping.label_mapping)
+            meta_dict["label_mapping_resolved"] = resolved_lbl_map
 
         return EEGDataset(
             identity=DatasetIdentity(dataset_id=ds_id, dataset_version=ver, logical_name=Path(payload.source_path).name),

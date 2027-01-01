@@ -32,57 +32,6 @@ def _channel_labels(dataset: EEGDataset, n_ch: int) -> tuple[str, ...]:
     return tuple(f"ch{i}" for i in range(n_ch))
 
 
-def _compute_1d(x: np.ndarray, feats: tuple[str, ...]) -> list[float]:
-    n = x.size
-    if n < 3 and any(f.startswith("hjorth") for f in feats):
-        raise FeatureExtractionError(f"Hjorth parameters require >= 3 samples, got {n}")
-    if not np.isfinite(x).all():
-        return [float("nan")] * len(feats)
-
-    with np.errstate(all="ignore"):
-        var_val = float(np.var(x))
-        std_val = float(np.std(x))
-        dx = np.diff(x) if n >= 2 else np.array([], dtype=np.float64)
-        var_dx = float(np.var(dx)) if dx.size else 0.0
-
-        out: list[float] = []
-        for f in feats:
-            if f == "mean":
-                out.append(float(np.mean(x)))
-            elif f == "var":
-                out.append(var_val)
-            elif f == "std":
-                out.append(std_val)
-            elif f == "rms":
-                out.append(float(np.sqrt(np.mean(x ** 2))))
-            elif f == "skew":
-                out.append(float("nan") if std_val <= 0.0 else float(skew(x, bias=False)))
-            elif f == "kurtosis":
-                out.append(float("nan") if std_val <= 0.0 else float(kurtosis(x, bias=False)))
-            elif f == "zcr":
-                if n < 2:
-                    out.append(float("nan"))
-                else:
-                    signs = np.signbit(x)
-                    out.append(float(np.sum(signs[:-1] != signs[1:]) / (n - 1)))
-            elif f == "hjorth_activity":
-                out.append(var_val)
-            elif f == "hjorth_mobility":
-                out.append(float("nan") if var_val <= 0.0 else float(np.sqrt(var_dx / var_val)))
-            elif f == "hjorth_complexity":
-                if var_val <= 0.0 or var_dx <= 0.0:
-                    out.append(float("nan"))
-                else:
-                    ddx = np.diff(dx)
-                    var_ddx = float(np.var(ddx))
-                    mob_x = np.sqrt(var_dx / var_val)
-                    mob_dx = np.sqrt(var_ddx / var_dx)
-                    out.append(float(mob_dx / mob_x))
-            else:
-                raise FeatureExtractionError(f"Unknown time-domain feature: {f!r}")
-    return out
-
-
 class TimeDomainExtractor(BaseFeatureExtractor):
     """Extracts per-channel time-domain and Hjorth features without global fitting."""
 
@@ -111,18 +60,55 @@ class TimeDomainExtractor(BaseFeatureExtractor):
         if dataset.representation_type == RepresentationType.CONTINUOUS_EEG:
             arr = arr[None, :, :]  # (1, C, T)
 
-        n_ep, n_ch, _ = arr.shape
+        n_ep, n_ch, n_samp = arr.shape
         ch_names = _channel_labels(dataset, n_ch)
         col_names = tuple(f"{ch}__time__{f}" for ch in ch_names for f in feats)
 
-        rows = []
-        for i in range(n_ep):
-            row: list[float] = []
-            for c in range(n_ch):
-                row.extend(_compute_1d(arr[i, c], feats))
-            rows.append(row)
+        finite_mask = np.isfinite(arr).all(axis=-1)
+        with np.errstate(all="ignore"):
+            mean_v = np.mean(arr, axis=-1)
+            var_v = np.var(arr, axis=-1)
+            std_v = np.sqrt(var_v)
+            dx = np.diff(arr, axis=-1) if n_samp >= 2 else np.zeros((n_ep, n_ch, 0), dtype=np.float64)
+            var_dx = np.var(dx, axis=-1) if n_samp >= 2 else np.zeros((n_ep, n_ch), dtype=np.float64)
 
-        mat = np.asarray(rows, dtype=np.float64)
+            cols: list[np.ndarray] = []
+            for f in feats:
+                if f == "mean":
+                    cols.append(mean_v)
+                elif f == "var":
+                    cols.append(var_v)
+                elif f == "std":
+                    cols.append(std_v)
+                elif f == "rms":
+                    cols.append(np.sqrt(np.mean(arr * arr, axis=-1)))
+                elif f == "skew":
+                    cols.append(np.where(std_v > 0.0, skew(arr, axis=-1, bias=False), np.nan))
+                elif f == "kurtosis":
+                    cols.append(np.where(std_v > 0.0, kurtosis(arr, axis=-1, bias=False), np.nan))
+                elif f == "zcr":
+                    if n_samp < 2:
+                        cols.append(np.full((n_ep, n_ch), np.nan, dtype=np.float64))
+                    else:
+                        signs = np.signbit(arr)
+                        cols.append(np.sum(signs[..., :-1] != signs[..., 1:], axis=-1) / (n_samp - 1))
+                elif f == "hjorth_activity":
+                    cols.append(var_v)
+                elif f == "hjorth_mobility":
+                    cols.append(np.where(var_v > 0.0, np.sqrt(var_dx / var_v), np.nan))
+                elif f == "hjorth_complexity":
+                    if n_samp < 3:
+                        cols.append(np.full((n_ep, n_ch), np.nan, dtype=np.float64))
+                    else:
+                        ddx = np.diff(dx, axis=-1)
+                        var_ddx = np.var(ddx, axis=-1)
+                        mob_x = np.sqrt(var_dx / var_v)
+                        mob_dx = np.sqrt(var_ddx / var_dx)
+                        cols.append(np.where((var_v > 0.0) & (var_dx > 0.0), mob_dx / mob_x, np.nan))
+
+        stacked = np.stack(cols, axis=-1)
+        stacked = np.where(finite_mask[..., None], stacked, np.nan)
+        mat = np.ascontiguousarray(stacked.reshape(n_ep, -1), dtype=np.float64)
         return ExtractedFeatures(
             extractor_id=self.metadata.extractor_id,
             matrix=mat,

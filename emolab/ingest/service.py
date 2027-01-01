@@ -8,13 +8,14 @@ from typing import Any, Optional
 
 import numpy as np
 
-from emolab.config import EmolabConfig
+from emolab.config import EmolabConfig, get_logger
 from emolab.contracts import (
     DatasetIdentity,
     DatasetValidationResult,
     EEGDataset,
     Field,
     FieldState,
+    OperationStatus,
     ProvenanceRecord,
     RepresentationType,
     SampleRef,
@@ -30,7 +31,7 @@ from .adapters import (
     create_default_adapter_registry,
 )
 from .detection import RepresentationConfidence, RepresentationDetectionResult, detect_representation
-from .discovery import DatasetDiscoveryResult, discover_dataset
+from .discovery import DatasetDiscoveryResult, FileRole, discover_dataset
 from .exceptions import AmbiguousRepresentationError, IngestionValidationError
 from .harmonization import IdentityOverride, TargetTransformSpec
 from .inspection import (
@@ -43,6 +44,9 @@ from .inspection import (
 from .profile import DatasetProfileConfig, generate_draft_profile, save_dataset_profile
 from .mapping import merge_semantic_mappings, semantic_mapping_from_config
 from .readers import ReaderRegistry, create_default_reader_registry
+
+
+_logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -146,7 +150,14 @@ class IngestionService:
     ) -> MappingProposal:
         """Inspect mapping readiness and surface unresolved fields before full ingestion."""
         disc: DatasetDiscoveryResult = discover_dataset(source)
-        target_file = disc.files[0].path if disc.is_single_file else disc.candidate_data_files[0].path
+        if disc.is_single_file:
+            target_file = disc.files[0].path
+        else:
+            raw_cands = [
+                f for f in disc.candidate_data_files
+                if f.role in {FileRole.RAW_EEG, FileRole.PREPROCESSED_EEG}
+            ]
+            target_file = raw_cands[0].path if raw_cands else disc.candidate_data_files[0].path
         reader, _ = self.readers.select_for_file(target_file)
         payload = reader.inspect(target_file)
         eff_adapter_id = adapter_id or (config.dataset.adapter_id if config else None)
@@ -197,7 +208,24 @@ class IngestionService:
     ) -> IngestionResult:
         """Discover, read, detect representation, adapt, and validate into ``EEGDataset``."""
         disc = discover_dataset(source)
-        candidates = disc.files if disc.is_single_file else disc.candidate_data_files
+        if disc.is_single_file:
+            candidates = disc.files
+        else:
+            raw_cands = [
+                f for f in disc.candidate_data_files
+                if f.role in {FileRole.RAW_EEG, FileRole.PREPROCESSED_EEG}
+            ]
+            if raw_cands:
+                candidates = raw_cands
+            else:
+                role_cands = [
+                    f for f in disc.candidate_data_files
+                    if f.role in {
+                        FileRole.PRE_EXTRACTED_FEATURES,
+                        FileRole.UNRECOGNIZED,
+                    }
+                ]
+                candidates = role_cands if role_cands else disc.candidate_data_files
         if not candidates:
             raise IngestionValidationError(f"No readable candidate data files found under {source}")
 
@@ -250,11 +278,50 @@ class IngestionService:
             file_provs: list[dict[str, Any]] = []
             profile = inspect_dataset(candidates[0].path, mode=InspectionMode.STRUCTURAL, registry=self.readers)
             rdr_id, adp_id, rep_det = "", "", None
-            for f_idx, cand in enumerate(candidates):
+            total_files = len(candidates)
+            for f_idx, cand in enumerate(candidates, start=1):
+                _logger.info("[%d/%d] Ingesting %s", f_idx, total_files, Path(cand.path).name)
                 ds_i, _, r_i, a_i, rd_i = _ingest_one(cand.path, role=cand.role)
+                if ds_i.representation_type == RepresentationType.CONTINUOUS_EEG and config is not None:
+                    if config.signal.units and ds_i.units.value and ds_i.units.value != config.signal.units:
+                        from emolab.prep.units import convert_units
+
+                        u_res = convert_units(ds_i.data, ds_i.units, config.signal.units)
+                        ds_i = replace(
+                            ds_i,
+                            data=u_res.data,
+                            units=Field.declared(u_res.target_unit, source="unit_conversion"),
+                        )
+                    if config.preprocessing.resample_hz and ds_i.sampling_frequency.value and float(ds_i.sampling_frequency.value) != float(config.preprocessing.resample_hz):
+                        from emolab.prep.resampling import apply_resampling
+
+                        _logger.info(
+                            "[%d/%d] Resampling %s (%.1f Hz -> %.1f Hz)",
+                            f_idx, total_files, Path(cand.path).name,
+                            float(ds_i.sampling_frequency.value), float(config.preprocessing.resample_hz),
+                        )
+                        rs_res = apply_resampling(
+                            ds_i.data,
+                            ds_i.representation_type,
+                            ds_i.sampling_frequency,
+                            target_sfreq=float(config.preprocessing.resample_hz),
+                        )
+                        if rs_res.resampled:
+                            new_sf = Field.declared(rs_res.target_sfreq, source="resampling")
+                            ds_i = replace(
+                                ds_i,
+                                data=rs_res.data,
+                                sampling_frequency=new_sf,
+                                preprocessing_state=ds_i.preprocessing_state.model_copy(
+                                    update={
+                                        "current_sfreq": new_sf,
+                                        "resampling_status": OperationStatus.PERFORMED,
+                                    }
+                                ),
+                            )
                 if not rdr_id:
                     rdr_id, adp_id, rep_det = r_i, a_i, rd_i
-                prefix = f"f{f_idx}_{Path(cand.path).stem}::"
+                prefix = f"f{f_idx - 1}_{Path(cand.path).stem}::"
                 prefixed_samples = tuple(
                     SampleRef(
                         sample_id=f"{prefix}{s.sample_id}",
@@ -332,6 +399,10 @@ class IngestionService:
                         ).dataset
                     else:
                         w_ds = we.segment(ds_c, w_cfg).dataset
+                    _logger.info(
+                        "[%d/%d] Windowed %s -> %d windows",
+                        f_idx + 1, len(datasets), Path(fpath).name, len(w_ds.samples),
+                    )
                     prefix = f"f{f_idx}_{Path(fpath).stem}::"
                     prefixed_w_samples = tuple(
                         SampleRef(

@@ -87,6 +87,80 @@ class WindowingEngine:
             raise WindowingError(f"Computed step_samples={step_samp} must be > 0")
 
         arr = dataset.data
+        rec_bounds = dataset.metadata.get("recording_boundaries")
+        if isinstance(rec_bounds, (list, tuple)) and len(rec_bounds) > 1:
+            # NV-01: segment each parent recording independently so windows never cross subject boundaries.
+            windows_data: list[np.ndarray] = []
+            win_refs: list[WindowRef] = []
+            sample_refs: list[SampleRef] = []
+            padded_count = 0
+            for r_idx, (subj_v, r_start, r_end) in enumerate(rec_bounds):
+                sub_ds = EEGDataset(
+                    identity=DatasetIdentity(
+                        dataset_id=f"{dataset.identity.dataset_id}_rec{r_idx}",
+                        dataset_version=dataset.identity.dataset_version,
+                        logical_name=dataset.identity.logical_name,
+                    ),
+                    representation_type=RepresentationType.CONTINUOUS_EEG,
+                    data=arr[:, int(r_start):int(r_end)],
+                    axes=("channels", "time"),
+                    sampling_frequency=dataset.sampling_frequency,
+                    units=dataset.units,
+                    channels=dataset.channels,
+                    samples=(dataset.samples[r_idx],) if r_idx < len(dataset.samples) else (),
+                    preprocessing_state=dataset.preprocessing_state,
+                    provenance=dataset.provenance,
+                )
+                sub_res = self.segment(
+                    sub_ds,
+                    cfg,
+                    parent_subject_id=(
+                        Field.known(str(subj_v), source="recording_boundary")
+                        if subj_v
+                        else (dataset.samples[r_idx].subject_id if r_idx < len(dataset.samples) else None)
+                    ),
+                )
+                windows_data.extend(list(sub_res.dataset.data))
+                win_refs.extend(sub_res.dataset.windows)
+                sample_refs.extend(sub_res.dataset.samples)
+                padded_count += sub_res.padded_windows
+            ep_arr = np.stack(windows_data, axis=0)
+            new_ds = EEGDataset(
+                identity=DatasetIdentity(
+                    dataset_id=f"{dataset.identity.dataset_id}_windowed",
+                    dataset_version=dataset.identity.dataset_version,
+                    logical_name=dataset.identity.logical_name,
+                ),
+                representation_type=RepresentationType.EPOCHED_EEG,
+                data=ep_arr,
+                axes=("trials", "channels", "time"),
+                sampling_frequency=dataset.sampling_frequency,
+                units=dataset.units,
+                channels=dataset.channels,
+                samples=tuple(sample_refs),
+                windows=tuple(win_refs),
+                labels=dataset.labels,
+                label_spec=dataset.label_spec,
+                preprocessing_state=dataset.preprocessing_state,
+                provenance=dataset.provenance,
+                metadata={
+                    **dataset.metadata,
+                    "windowing": {
+                        "window_sec": cfg.window_sec,
+                        "window_samples": win_samp,
+                        "step_samples": step_samp,
+                        "padded_windows": padded_count,
+                    },
+                },
+            )
+            return WindowingResult(
+                dataset=new_ds,
+                n_windows=len(windows_data),
+                window_samples=win_samp,
+                step_samples=step_samp,
+                padded_windows=padded_count,
+            )
+
         n_ch, n_total = arr.shape
         parent_rec_id = dataset.identity.dataset_id
         subj_f = parent_subject_id or (dataset.samples[0].subject_id if dataset.samples else Field.missing("no subject_id"))

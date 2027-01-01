@@ -34,10 +34,10 @@ class PSDConfig(BaseModel):
     scaling: str = "density"
 
 
-def _integrate_trapz(y: np.ndarray, x: np.ndarray) -> float:
+def _integrate_trapz(y: np.ndarray, x: np.ndarray, *, axis: int = -1) -> np.ndarray:
     if hasattr(np, "trapezoid"):
-        return float(np.trapezoid(y, x))
-    return float(np.trapz(y, x))
+        return np.trapezoid(y, x, axis=axis)
+    return np.trapz(y, x, axis=axis)
 
 
 def _channel_labels(dataset: EEGDataset, n_ch: int) -> tuple[str, ...]:
@@ -109,67 +109,70 @@ class FrequencyDomainExtractor(BaseFeatureExtractor):
         total_lo = min(lo for lo, _ in bands.values())
         total_hi = max(hi for _, hi in bands.values())
 
-        rows: list[list[float]] = []
-        for i in range(n_ep):
-            row: list[float] = []
-            for c in range(n_ch):
-                x = arr[i, c]
-                if not np.isfinite(x).all():
-                    row.extend([float("nan")] * (len(bands) * 2 + int(include_peak_freq) + int(include_spec_ent) + int(include_de)))
+        finite_mask = np.isfinite(arr).all(axis=-1)
+        with np.errstate(all="ignore"):
+            freqs, psd = welch(
+                arr,
+                fs=sfreq,
+                window=psd_cfg.window,
+                nperseg=nperseg,
+                noverlap=noverlap,
+                nfft=psd_cfg.nfft,
+                detrend=psd_cfg.detrend,
+                scaling=psd_cfg.scaling,
+                axis=-1,
+            )
+            tot_mask = (freqs >= total_lo) & (freqs <= total_hi)
+            tot_power = (
+                _integrate_trapz(psd[..., tot_mask], freqs[tot_mask], axis=-1)
+                if tot_mask.sum() >= 2
+                else np.sum(psd[..., tot_mask], axis=-1)
+            )
+
+            per_ch_cols: list[np.ndarray] = []
+            for _bname, (lo, hi) in bands.items():
+                bmask = (freqs >= lo) & (freqs <= hi)
+                if bmask.sum() == 0:
+                    nan_col = np.full((n_ep, n_ch), np.nan, dtype=np.float64)
+                    per_ch_cols.extend([nan_col, nan_col])
                     continue
+                bp = (
+                    _integrate_trapz(psd[..., bmask], freqs[bmask], axis=-1)
+                    if bmask.sum() >= 2
+                    else np.sum(psd[..., bmask], axis=-1)
+                )
+                rp = np.where(tot_power > 0.0, bp / tot_power, np.nan)
+                per_ch_cols.extend([bp, rp])
 
-                with np.errstate(all="ignore"):
-                    freqs, psd = welch(
-                        x,
-                        fs=sfreq,
-                        window=psd_cfg.window,
-                        nperseg=nperseg,
-                        noverlap=noverlap,
-                        nfft=psd_cfg.nfft,
-                        detrend=psd_cfg.detrend,
-                        scaling=psd_cfg.scaling,
-                    )
-                    tot_mask = (freqs >= total_lo) & (freqs <= total_hi)
-                    tot_power = _integrate_trapz(psd[tot_mask], freqs[tot_mask]) if tot_mask.sum() >= 2 else float(psd[tot_mask].sum())
+            if include_peak_freq:
+                if tot_mask.any():
+                    sub_f = freqs[tot_mask]
+                    sub_p = psd[..., tot_mask]
+                    pf = np.where(np.max(sub_p, axis=-1) > 0.0, sub_f[np.argmax(sub_p, axis=-1)], np.nan)
+                else:
+                    pf = np.full((n_ep, n_ch), np.nan, dtype=np.float64)
+                per_ch_cols.append(pf)
 
-                    for bname, (lo, hi) in bands.items():
-                        bmask = (freqs >= lo) & (freqs <= hi)
-                        if bmask.sum() == 0:
-                            row.extend([float("nan"), float("nan")])
-                            continue
-                        bp = _integrate_trapz(psd[bmask], freqs[bmask]) if bmask.sum() >= 2 else float(psd[bmask].sum())
-                        rp = (bp / tot_power) if tot_power > 0.0 else float("nan")
-                        row.extend([bp, rp])
+            if include_spec_ent:
+                sub_p = psd[..., tot_mask]
+                p_sum = np.sum(sub_p, axis=-1, keepdims=True)
+                if sub_p.shape[-1] < 2:
+                    se = np.full((n_ep, n_ch), np.nan, dtype=np.float64)
+                else:
+                    p_norm = np.where(p_sum > 0.0, sub_p / p_sum, 0.0)
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        log_p = np.where(p_norm > 0.0, p_norm * np.log2(p_norm), 0.0)
+                    se = np.where(p_sum[..., 0] > 0.0, -np.sum(log_p, axis=-1) / math.log2(sub_p.shape[-1]), np.nan)
+                per_ch_cols.append(se)
 
-                    if include_peak_freq:
-                        if tot_mask.any() and np.max(psd[tot_mask]) > 0.0:
-                            sub_f = freqs[tot_mask]
-                            sub_p = psd[tot_mask]
-                            row.append(float(sub_f[int(np.argmax(sub_p))]))
-                        else:
-                            row.append(float("nan"))
+            if include_de:
+                var_val = np.var(arr, axis=-1)
+                de = np.where(var_val > 0.0, 0.5 * np.log(2.0 * np.pi * np.e * var_val), np.nan)
+                per_ch_cols.append(de)
 
-                    if include_spec_ent:
-                        sub_p = psd[tot_mask]
-                        p_sum = float(np.sum(sub_p))
-                        if p_sum <= 0.0 or sub_p.size < 2:
-                            row.append(float("nan"))
-                        else:
-                            p_norm = sub_p / p_sum
-                            p_nz = p_norm[p_norm > 0]
-                            ent = -float(np.sum(p_nz * np.log2(p_nz))) / math.log2(sub_p.size)
-                            row.append(ent)
-
-                    if include_de:
-                        # Gaussian assumption: DE(X) = 0.5 * ln(2 * pi * e * sigma^2)
-                        var_val = float(np.var(x))
-                        if var_val <= 0.0:
-                            row.append(float("nan"))
-                        else:
-                            row.append(0.5 * math.log(2.0 * math.pi * math.e * var_val))
-            rows.append(row)
-
-        mat = np.asarray(rows, dtype=np.float64)
+        stacked = np.stack(per_ch_cols, axis=-1)
+        stacked = np.where(finite_mask[..., None], stacked, np.nan)
+        mat = np.ascontiguousarray(stacked.reshape(n_ep, -1), dtype=np.float64)
         return ExtractedFeatures(
             extractor_id=self.metadata.extractor_id,
             matrix=mat,

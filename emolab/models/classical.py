@@ -68,7 +68,7 @@ class LogisticRegressionModel(BaseEmotionModel):
         description="L2/ElasticNet Logistic Regression",
     )
 
-    def __init__(self, C: float = 1.0, max_iter: int = 1000, class_weight: str | None = "balanced", random_state: int = 42, **params: Any) -> None:
+    def __init__(self, C: float = 1.0, max_iter: int = 2000, class_weight: str | None = "balanced", random_state: int = 42, **params: Any) -> None:
         super().__init__(C=C, max_iter=max_iter, class_weight=class_weight, random_state=random_state, **params)
         self._est = LogisticRegression(C=C, max_iter=max_iter, class_weight=class_weight, random_state=random_state, **params)
 

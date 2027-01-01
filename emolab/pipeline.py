@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from emolab.config import EmolabConfig, serialize_config
+from emolab.config import EmolabConfig, get_logger, serialize_config
 from emolab.contracts import EEGDataset, FieldState, RepresentationType
 from emolab.eval import (
     EvaluationEngine,
@@ -42,6 +42,7 @@ from emolab.tracking import config_fingerprint, short_id
 
 
 _RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_logger = get_logger(__name__)
 
 
 def _validate_run_id(run_id: str, base_runs: Path) -> Path:
@@ -117,6 +118,7 @@ class NeuroVisionPipeline:
             cur_ds = dataset
 
         # 1. Preprocessing & optional windowing (Phase 4)
+        _logger.info("Stage 1/4: Preprocessing dataset (shape=%s, rep=%s)", cur_ds.data.shape, cur_ds.representation_type.value)
         win_cfg = None
         if cur_ds.representation_type == RepresentationType.CONTINUOUS_EEG:
             win_cfg = WindowingConfig(
@@ -142,6 +144,7 @@ class NeuroVisionPipeline:
 
         # 2. Check model eligibility & representation routing (Phase 8)
         model_id = config.model.model_id
+        _logger.info("Stage 2/4: Extracting features for model=%s (shape=%s)", model_id, prepared_ds.data.shape)
         spec = self.model_reg.get_spec(model_id)
         req_rep = spec.required_representation  # "tabular" | "covariance" | "tensor"
         if "representation" in config.features.model_fields_set and config.features.representation != req_rep:
@@ -244,7 +247,9 @@ class NeuroVisionPipeline:
             sel_ds = feat_ds
             score_fn = None
 
-        for b in plan.manifest.folds:
+        total_folds = len(plan.manifest.folds)
+        for fold_idx, b in enumerate(plan.manifest.folds, start=1):
+            _logger.info("Stage 3/4: Training fold [%d/%d] (model=%s)", fold_idx, total_folds, model_id)
             ctx = FoldContext(b, ledger=ledger, dataset_fingerprint=plan.manifest.dataset_fingerprint, config_fingerprint=cfg_fp)
             fold_model_id = model_id
             if selection == "nested" and score_fn is not None:
@@ -335,6 +340,7 @@ class NeuroVisionPipeline:
             )
 
         # 4. Statistical Evaluation, Interpretation, Persistence & Reporting (Phase 9)
+        _logger.info("Stage 4/4: Evaluating and writing reports to %s", run_dir)
         bundle = ModelEvaluationBundle(
             run_id=eff_run_id,
             dataset_id=split_ds.identity.dataset_id,

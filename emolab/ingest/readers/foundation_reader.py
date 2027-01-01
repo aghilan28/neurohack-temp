@@ -87,7 +87,8 @@ class FoundationContainerReader(BaseReader):
         fmt_val = parsed.detected_format.value
         fmt_family = parsed.detected_format.family
         ch_labels = tuple(ch.label for ch in parsed.channels)
-        ch_units = tuple(ch.unit or "unknown" for ch in parsed.channels)
+        header_ch_units = tuple(ch.unit or "unknown" for ch in parsed.channels)
+        ch_units = header_ch_units
         ch_sfreqs = tuple(float(ch.sampling_frequency) for ch in parsed.channels)
 
         data = None
@@ -96,6 +97,8 @@ class FoundationContainerReader(BaseReader):
             try:
                 data, sfreq, raw_ch_names = foundation_load_raw_signal(path, fmt_family)
                 ch_labels = raw_ch_names
+                # NV-02: MNE raw.get_data() always returns SI Volts ('V') regardless of container header unit.
+                ch_units = tuple("V" for _ in ch_labels)
             except RawSignalLoadError as exc:
                 raise ReaderExecutionError(
                     f"Failed to decode signal bytes for {path}: {exc}",
@@ -125,6 +128,7 @@ class FoundationContainerReader(BaseReader):
             annotations=_normalize_annotations(parsed.annotations, parsed.duration_seconds, path),
             raw_metadata={
                 "source_metadata": parsed.source_metadata,
+                "header_channel_units": header_ch_units,
                 "n_samples": parsed.n_samples,
                 "duration_seconds": parsed.duration_seconds,
                 "recording_start_time": parsed.recording_start_time,

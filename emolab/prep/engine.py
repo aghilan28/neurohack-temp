@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from emolab.config import EmolabConfig
+from emolab.config import EmolabConfig, get_logger
 from emolab.contracts import (
     EEGDataset,
     Field,
@@ -27,6 +27,9 @@ from .resampling import apply_resampling
 from .units import convert_units
 from .validation import validate_for_preprocessing
 from .windowing import WindowingConfig, WindowingEngine
+
+
+_logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -124,6 +127,7 @@ class PreprocessingEngine:
                         _add_step("unit_conversion", {"from": u_res.source_unit, "to": u_res.target_unit, "factor": u_res.scale_factor})
 
             if prep_cfg and prep_cfg.band_hz is not None and bp_st != OperationStatus.PERFORMED:
+                _logger.info("Preprocessing: bandpass %s Hz on shape=%s", prep_cfg.band_hz, cur_data.shape)
                 f_res = apply_filter(
                     cur_data, dataset.representation_type, cur_sfreq,
                     operation="bandpass", low_hz=prep_cfg.band_hz[0], high_hz=prep_cfg.band_hz[1],
@@ -134,6 +138,7 @@ class PreprocessingEngine:
 
             notch_hz = (prep_cfg.notch_hz if prep_cfg and prep_cfg.notch_hz else None) or (sig_cfg.powerline_hz if sig_cfg else None)
             if notch_hz is not None and notch_st != OperationStatus.PERFORMED:
+                _logger.info("Preprocessing: notch %.1f Hz on shape=%s", notch_hz, cur_data.shape)
                 n_res = apply_filter(
                     cur_data, dataset.representation_type, cur_sfreq,
                     operation="notch", freq_hz=notch_hz,
@@ -143,6 +148,7 @@ class PreprocessingEngine:
                 _add_step("notch", n_res.params)
 
             if prep_cfg and prep_cfg.reference is not None and ref_st != OperationStatus.PERFORMED:
+                _logger.info("Preprocessing: reference=%s on shape=%s", prep_cfg.reference, cur_data.shape)
                 r_res = apply_reference(
                     cur_data, dataset.representation_type, dataset.channels,
                     scheme=prep_cfg.reference,
