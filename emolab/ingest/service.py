@@ -347,7 +347,12 @@ class IngestionService:
                     for w in ds_i.windows
                 )
                 datasets.append(replace(ds_i, samples=prefixed_samples, windows=prefixed_windows))
-                file_provs.append({"path": cand.path, "sha256": ds_i.provenance.source_sha256 if ds_i.provenance else None})
+                file_provs.append({
+                    "path": cand.path,
+                    "sha256": ds_i.provenance.source_sha256 if ds_i.provenance else None,
+                    "ingestion_audit": ds_i.metadata.get("ingestion_audit") if ds_i.metadata else None,
+                    "stimulus_id_fallback_used": bool(ds_i.metadata.get("stimulus_id_fallback_used")) if ds_i.metadata else False,
+                })
 
             ref = datasets[0]
             for f_idx, other in enumerate(datasets[1:], start=1):

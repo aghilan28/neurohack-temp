@@ -27,12 +27,14 @@ class TrialFeatureAggregationResult:
     trial_keys: tuple[str, ...]
     first_indices: tuple[int, ...]
     n_windows_per_trial: tuple[int, ...]
+    dropped_trials: tuple[str, ...] = ()
 
 
 def aggregate_features(
     X: np.ndarray,
     trial_keys: tuple[str, ...],
     *,
+    y: Optional[np.ndarray] = None,
     reducer: str = "mean_stats",
     min_windows: int = 1,
 ) -> TrialFeatureAggregationResult:
@@ -53,9 +55,15 @@ def aggregate_features(
     out_keys: list[str] = []
     first_idxs: list[int] = []
     counts: list[int] = []
+    dropped: list[str] = []
     for tk, idxs in by_trial.items():
         if len(idxs) < min_windows:
+            dropped.append(tk)
             continue
+        if y is not None:
+            y_vals = {int(y[i]) for i in idxs}
+            if len(y_vals) != 1:
+                raise ValueError(f"Trial {tk!r} has inconsistent window labels: {sorted(y_vals)}")
         sub = arr[idxs]
         m = np.nanmean(sub, axis=0)
         if reducer == "mean_stats":
@@ -76,6 +84,7 @@ def aggregate_features(
         trial_keys=tuple(out_keys),
         first_indices=tuple(first_idxs),
         n_windows_per_trial=tuple(counts),
+        dropped_trials=tuple(dropped),
     )
 
 

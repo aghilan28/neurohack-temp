@@ -18,6 +18,7 @@ class FoldEvaluationRecord(BaseModel):
     fold_id: int
     sample_ids: tuple[str, ...]
     group_ids: tuple[str, ...] = ()
+    stimulus_ids: tuple[str, ...] = ()
     parent_trial_ids: tuple[Optional[str], ...] = ()
     y_true: np.ndarray
     y_pred: np.ndarray
@@ -43,6 +44,8 @@ class FoldEvaluationRecord(BaseModel):
             )
         if self.group_ids and len(self.group_ids) != n:
             raise MetricValidationError(f"Fold {self.fold_id}: group_ids length ({len(self.group_ids)}) != {n}")
+        if self.stimulus_ids and len(self.stimulus_ids) != n:
+            raise MetricValidationError(f"Fold {self.fold_id}: stimulus_ids length ({len(self.stimulus_ids)}) != {n}")
         if self.y_proba is not None and self.y_proba.shape[0] != n:
             raise MetricValidationError(f"Fold {self.fold_id}: y_proba rows ({self.y_proba.shape[0]}) != {n}")
         return self

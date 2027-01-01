@@ -313,20 +313,26 @@ class NeuroVisionPipeline:
                     )
                 )
 
-        # ACC2-03: Optional input-side trial feature aggregation before splitting & fitting
+        # W1-03: Composite trial keys + label-consistency check for input-side trial aggregation
+        is_input_collapsed = False
+        n_trials_after_aggregation: Optional[int] = None
+        aggregation_dropped_trials = 0
         if config.evaluation.aggregation_mode == "mean_feature" and req_rep == "tabular" and feat_ds.samples:
             from dataclasses import replace as _dc_replace_agg
             from emolab.eval.aggregation import aggregate_features
 
-            t_keys = tuple(
-                str(s.trial_id.value)
-                if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.trial_id.value
-                else s.sample_id
-                for s in feat_ds.samples
-            )
+            t_keys_list: list[str] = []
+            for s in feat_ds.samples:
+                if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.trial_id.value:
+                    s_part = str(s.subject_id.value) if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value else "nosubj"
+                    sess_part = str(s.session_id.value) if s.session_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.session_id.value else "nosess"
+                    t_keys_list.append(f"{s_part}::{sess_part}::{s.trial_id.value}")
+                else:
+                    t_keys_list.append(s.sample_id)
             agg_f = aggregate_features(
                 feat_ds.data,
-                t_keys,
+                tuple(t_keys_list),
+                y=feat_ds.labels,
                 reducer="mean_stats",
                 min_windows=config.evaluation.aggregation_min_windows,
             )
@@ -340,6 +346,9 @@ class NeuroVisionPipeline:
                 labels=feat_ds.labels[f_idx] if feat_ds.labels is not None else None,
                 feature_names=new_names,
             )
+            is_input_collapsed = True
+            n_trials_after_aggregation = len(agg_f.trial_keys)
+            aggregation_dropped_trials = len(agg_f.dropped_trials)
 
         elig = evaluate_model_eligibility(
             prepared_ds,
@@ -359,6 +368,16 @@ class NeuroVisionPipeline:
 
         # 3. Adaptive splitting & leakage-safe fold execution (Phases 6 & 7)
         split_ds = feat_ds if req_rep in {"tabular", "fusion"} else prepared_ds
+        stim_fallback = bool(
+            (prepared_ds.metadata or {}).get("stimulus_id_fallback_used")
+            or (prepared_ds.metadata or {}).get("stimulus_id_missing")
+        )
+        if stim_fallback and str(config.evaluation.protocol_id or "").upper() == "P09":
+            from emolab.splits.exceptions import SplitEligibilityError
+
+            raise SplitEligibilityError(
+                "Protocol P09 requires genuine shared stimulus_id; fallback per-recording IDs detected."
+            )
         plan = self.split_sel.generate_splits(split_ds, config)
 
         cfg_fp = config_fingerprint(config)
@@ -537,10 +556,19 @@ class NeuroVisionPipeline:
                         else s.sample_id
                     )
             gids = tuple(gids_list)
+            stims = tuple(
+                str(split_ds.samples[idx].stimulus_id.value)
+                if split_ds.samples[idx].stimulus_id.state in {FieldState.KNOWN, FieldState.DECLARED}
+                and split_ds.samples[idx].stimulus_id.value is not None
+                else ""
+                for idx in f_res.test_indices
+            )
+            eff_stims = stims if all(stims) else ()
             fold_records.append(FoldEvaluationRecord(
                 fold_id=f_res.fold_id,
                 sample_ids=f_res.test_sample_ids,
                 group_ids=gids,
+                stimulus_ids=eff_stims,
                 y_true=f_res.y_true,
                 y_pred=f_res.y_pred,
                 y_proba=f_res.y_proba,
@@ -606,9 +634,10 @@ class NeuroVisionPipeline:
             seed=config.evaluation.seed,
             trial_result=trial_agg,
             headline_unit=config.evaluation.headline_unit,
+            n_windows_excluded=n_windows_excluded,
+            is_input_collapsed=is_input_collapsed,
+            n_trials_after_aggregation=n_trials_after_aggregation,
         )
-        if n_windows_excluded > 0:
-            summary = summary.model_copy(update={"n_windows_excluded": n_windows_excluded})
 
         agg_diag = None
         if trial_agg is not None and summary.window_balanced_accuracy is not None and summary.trial_balanced_accuracy is not None:
@@ -769,6 +798,12 @@ class NeuroVisionPipeline:
                 fold_id=artifact_fold_id,
                 dataset_fingerprint=plan.manifest.dataset_fingerprint,
                 config_fingerprint=cfg_fp,
+                aggregation_mode=config.evaluation.aggregation_mode,
+                aggregation_min_windows=config.evaluation.aggregation_min_windows,
+                aggregation_reducer="mean_stats",
+                subject_normalization_mode=subj_norm_cfg.mode,
+                subject_normalization_causal_prefix=subj_norm_cfg.causal_prefix_windows,
+                evaluation_config=config.evaluation.model_dump(mode="json"),
             ),
         )
 
@@ -783,12 +818,36 @@ class NeuroVisionPipeline:
                 y_proba=ypr,
                 allow_duplicate_ids=(plan.manifest.protocol_id == "P05"),
             )
+        pooled_sids = tuple(sid for fr in fold_records for sid in fr.sample_ids)
+        unique_stims = {
+            str(s.stimulus_id.value)
+            for s in split_ds.samples
+            if s.stimulus_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.stimulus_id.value is not None
+        }
+        unique_subjs = {
+            str(s.subject_id.value)
+            for s in split_ds.samples
+            if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value is not None
+        }
         extra_manifest: dict[str, Any] = {
             "subject_normalization": {
                 "mode": subj_norm_cfg.mode,
                 "causal_prefix_windows": subj_norm_cfg.causal_prefix_windows,
                 "transductive": subj_norm_cfg.causal_prefix_windows is None,
-            }
+            },
+            "fold_accounting": {
+                "expected_folds": total_folds,
+                "executed_folds": len(fold_records),
+                "pooled_n": len(pooled_sids),
+                "unique_sample_ids": len(set(pooled_sids)),
+                "n_trials_expected": n_trials_after_aggregation if is_input_collapsed else None,
+            },
+            "stimulus_cardinality": {
+                "n_unique_stimuli": len(unique_stims),
+                "n_unique_subjects": len(unique_subjs),
+                "stimulus_id_fallback_used": stim_fallback,
+            },
+            "aggregation_dropped_trials": aggregation_dropped_trials,
         }
         if agg_diag is not None:
             extra_manifest["aggregation_diagnostic"] = agg_diag
@@ -939,13 +998,54 @@ class NeuroVisionPipeline:
             replay_cfg = None
 
         X = cur_ds.data
+        agg_mode = str(meta.get("aggregation_mode", "none"))
+        agg_min_win = int(meta.get("aggregation_min_windows", 1))
+        agg_reducer = str(meta.get("aggregation_reducer", "mean_stats"))
+        norm_mode = str(meta.get("subject_normalization_mode", "none"))
+        norm_causal = meta.get("subject_normalization_causal_prefix")
+
+        def _subj_keys_for(ds_obj: EEGDataset) -> tuple[str, ...]:
+            return tuple(
+                str(s.subject_id.value)
+                if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value
+                else s.sample_id
+                for s in ds_obj.samples
+            )
+
+        pred_samples = tuple(cur_ds.samples) if cur_ds.samples else ()
         if meta["representation"] == "tabular":
             if cur_ds.representation_type != RepresentationType.PRE_EXTRACTED_FEATURES:
                 feat_ds, _ = self.feat_eng.extract_tabular(cur_ds, config=replay_cfg)
                 X = feat_ds.data
                 actual_names = feat_ds.feature_names
+                sample_ds = feat_ds
             else:
                 actual_names = cur_ds.feature_names
+                sample_ds = cur_ds
+
+            if norm_mode != "none" and sample_ds.samples:
+                from emolab.features.subject_normalization import SubjectNormalizer
+
+                X, _ = SubjectNormalizer(mode=norm_mode, causal_prefix_windows=norm_causal).transform(
+                    X, _subj_keys_for(sample_ds)
+                )
+
+            if agg_mode == "mean_feature" and sample_ds.samples:
+                from emolab.eval.aggregation import aggregate_features
+
+                t_keys_pred: list[str] = []
+                for s in sample_ds.samples:
+                    if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.trial_id.value:
+                        sp = str(s.subject_id.value) if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value else "nosubj"
+                        ss = str(s.session_id.value) if s.session_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.session_id.value else "nosess"
+                        t_keys_pred.append(f"{sp}::{ss}::{s.trial_id.value}")
+                    else:
+                        t_keys_pred.append(s.sample_id)
+                agg_p = aggregate_features(X, tuple(t_keys_pred), reducer=agg_reducer, min_windows=agg_min_win)
+                X = agg_p.X
+                actual_names = tuple(f"{n}__mean" for n in actual_names) + tuple(f"{n}__std" for n in actual_names)
+                pred_samples = tuple(sample_ds.samples[i] for i in agg_p.first_indices)
+
             expected_names = tuple(meta.get("feature_names") or ())
             if expected_names and actual_names:
                 if tuple(actual_names) != expected_names:
@@ -964,11 +1064,42 @@ class NeuroVisionPipeline:
                 raise CovarianceValidationError(
                     f"Prediction covariance matrices failed strict SPD validation at indices {cov_res.invalid_indices}"
                 )
-            X = cov_res.matrices
+            cov_x = cov_res.matrices
+            if cur_ds.samples:
+                from emolab.models.riemannian import per_subject_recenter
+
+                cov_x = per_subject_recenter(cov_x, _subj_keys_for(cur_ds))
+            X = cov_x
+        elif meta["representation"] == "fusion":
+            cov_res = self.feat_eng.extract_covariance(cur_ds)
+            if not cov_res.valid:
+                raise CovarianceValidationError(
+                    f"Prediction covariance matrices failed strict SPD validation at indices {cov_res.invalid_indices}"
+                )
+            cov_x = cov_res.matrices
+            if cur_ds.samples:
+                from emolab.models.riemannian import per_subject_recenter
+
+                cov_x = per_subject_recenter(cov_x, _subj_keys_for(cur_ds))
+            feat_ds, _ = self.feat_eng.extract_tabular(cur_ds, config=replay_cfg)
+            tab_x = feat_ds.data
+            if norm_mode != "none" and feat_ds.samples:
+                from emolab.features.subject_normalization import SubjectNormalizer
+
+                tab_x, _ = SubjectNormalizer(mode=norm_mode, causal_prefix_windows=norm_causal).transform(
+                    tab_x, _subj_keys_for(feat_ds)
+                )
+            if imputer is not None:
+                tab_x = imputer.transform(tab_x)
+            if scaler is not None:
+                tab_x = scaler.transform(tab_x)
+            if reducer is not None:
+                tab_x = reducer.transform(tab_x)
+            X = {"cov": cov_x, "tab": tab_x}
 
         y_pred = model.predict(X)
         y_proba = model.predict_proba(X) if model.spec.supports_proba else None
-        sids = tuple(s.sample_id for s in cur_ds.samples) if cur_ds.samples else tuple(f"sample_{i}" for i in range(X.shape[0]))
+        sids = tuple(s.sample_id for s in pred_samples) if pred_samples else tuple(f"sample_{i}" for i in range(X.shape[0]))
         saved_cnames = tuple(meta.get("class_names") or ())
         class_names = saved_cnames if saved_cnames else tuple(f"class_{c}" for c in model.classes_.tolist())
         saved_cids = tuple(meta.get("class_ids") or ())

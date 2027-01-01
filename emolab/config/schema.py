@@ -146,6 +146,18 @@ class EvaluationConfig(_StrictModel):
     p09_stimulus_folds: Optional[int] = Field(default=None, ge=1)
     workers: int = Field(default=1, ge=1)
 
+    @model_validator(mode="after")
+    def _warn_deprecated_p09_folds(self) -> "EvaluationConfig":
+        if self.p09_stimulus_folds is not None:
+            import warnings as _warn
+
+            _warn.warn(
+                "evaluation.p09_stimulus_folds is deprecated and ignored — P09 is exhaustive (n_subj x n_stim folds).",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        return self
+
 
 class ModelConfig(_StrictModel):
     model_id: str = "L1"

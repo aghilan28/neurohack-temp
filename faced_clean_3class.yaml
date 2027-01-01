@@ -35,7 +35,7 @@ evaluation:
   seed: 42
   aggregation_mode: mean_feature
   aggregation_min_windows: 2
-  headline_unit: trial
+  headline_unit: trial  # trial-pooled for mean_feature
   workers: 4
 model:
   model_id: L1_LOGREG

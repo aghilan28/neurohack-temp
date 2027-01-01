@@ -159,6 +159,19 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
 
         # Generic BIDS *_events.tsv support: if no embedded annotations matched, check sibling *_events.tsv
         resolved_lbl_map: dict[str, int] = dict(mapping.label_mapping) if mapping.label_mapping else {}
+        ingestion_audit: Optional[dict[str, object]] = None
+        stimulus_id_missing = False
+        if matched and resolved_lbl_map:
+            stimulus_id_missing = any("stimulus_id" not in m or m["stimulus_id"] is None for m in matched)
+            if stimulus_id_missing:
+                import warnings as _warn
+
+                _warn.warn(
+                    f"Container annotations for {Path(payload.source_path).name} lack stimulus_id; "
+                    "BIDS *_events.tsv is required for valid P09 stimulus-disjoint evaluation.",
+                    UserWarning,
+                    stacklevel=2,
+                )
         if not matched and payload.source_path:
             import re as _re
 
@@ -176,25 +189,40 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
                     sf = float(sfreq.value) if sfreq.value else None
                     valid_rows: list[dict[str, object]] = []
                     seen_tokens: set[str] = set()
+                    raw_non_na_tokens: set[str] = set()
+                    n_rows_total = int(len(ev_df))
+                    n_skipped_bad_timing = 0
+                    n_skipped_na = 0
+                    n_skipped_unmapped = 0
+                    kept_per_class: dict[str, int] = {}
+                    norm_map_keys = {normalize_label_token(k) for k in resolved_lbl_map} if resolved_lbl_map else set()
                     for row_idx, row in ev_df.iterrows():
                         try:
                             onset_v = float(row["onset"])
                             dur_v = float(row["duration"])
                         except (TypeError, ValueError):
+                            n_skipped_bad_timing += 1
                             continue
                         if not np.isfinite(onset_v) or not np.isfinite(dur_v) or dur_v <= 0.0:
+                            n_skipped_bad_timing += 1
                             continue
                         if sf is not None and onset_v * sf > n_samp:
+                            n_skipped_bad_timing += 1
                             continue
                         raw_tok = row[col]
                         if pd.isna(raw_tok):
+                            n_skipped_na += 1
                             continue
                         tok = normalize_label_token(raw_tok)
                         if not tok or tok in {"n/a", "na", "nan", "none"}:
+                            n_skipped_na += 1
                             continue
-                        if resolved_lbl_map and tok not in {normalize_label_token(k) for k in resolved_lbl_map}:
+                        raw_non_na_tokens.add(str(raw_tok).strip())
+                        if resolved_lbl_map and tok not in norm_map_keys:
+                            n_skipped_unmapped += 1
                             continue
                         seen_tokens.add(tok)
+                        kept_per_class[tok] = kept_per_class.get(tok, 0) + 1
                         stim_val = row["video_index"] if "video_index" in ev_df.columns and not pd.isna(row["video_index"]) else f"ev_{row_idx}"
                         valid_rows.append({
                             "onset_sec": onset_v,
@@ -203,6 +231,22 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
                             "trial_id": f"{src_p.stem}_ev{row_idx}",
                             "stimulus_id": str(stim_val),
                         })
+                    ingestion_audit = {
+                        "source": ev_cand.name,
+                        "label_column": col,
+                        "n_rows_total": n_rows_total,
+                        "n_skipped_bad_timing": n_skipped_bad_timing,
+                        "n_skipped_na": n_skipped_na,
+                        "n_skipped_unmapped": n_skipped_unmapped,
+                        "n_kept": len(valid_rows),
+                        "kept_per_class": kept_per_class,
+                        "seen_tokens": sorted(raw_non_na_tokens),
+                    }
+                    if not valid_rows and raw_non_na_tokens and resolved_lbl_map:
+                        raise MappingValidationError(
+                            f"BIDS events {ev_cand.name} kept 0 rows: seen_tokens={sorted(raw_non_na_tokens)} "
+                            f"vs label_mapping keys={sorted(resolved_lbl_map.keys())}"
+                        )
                     if valid_rows:
                         if not resolved_lbl_map:
                             resolved_lbl_map = {t: i for i, t in enumerate(sorted(seen_tokens))}
@@ -224,6 +268,11 @@ class ContainerEEGAdapter(BaseDatasetAdapter):
             )
 
         meta_dict: dict[str, object] = {"annotations": payload.annotations, "raw_metadata": payload.raw_metadata}
+        if stimulus_id_missing:
+            meta_dict["stimulus_id_missing"] = True
+            meta_dict["stimulus_id_fallback_used"] = True
+        if ingestion_audit is not None:
+            meta_dict["ingestion_audit"] = ingestion_audit
         if has_event_supervision:
             meta_dict["event_annotations"] = matched
             meta_dict["label_mapping_resolved"] = resolved_lbl_map

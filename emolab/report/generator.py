@@ -48,6 +48,7 @@ class ReportGenerator:
             "window_balanced_accuracy": summary.window_balanced_accuracy,
             "trial_balanced_accuracy": summary.trial_balanced_accuracy,
             "subject_macro_balanced_accuracy": summary.subject_macro_balanced_accuracy,
+            "stimulus_macro_balanced_accuracy": summary.stimulus_macro_balanced_accuracy,
             "headline_unit": summary.headline_unit,
             "headline_balanced_accuracy": summary.headline_balanced_accuracy,
             "n_trials": summary.n_trials,
@@ -68,6 +69,11 @@ class ReportGenerator:
     ) -> str:
         claim = summary.permitted_claim
         pm = summary.pooled_metrics
+        win_line = (
+            f"{summary.window_balanced_accuracy}"
+            if summary.window_balanced_accuracy is not None
+            else "N/A — input collapsed to trials"
+        )
         lines = [
             f"# NeuroVision Evaluation Report — `{summary.run_id}`",
             "",
@@ -78,9 +84,10 @@ class ReportGenerator:
             "",
             "## Aggregate Pooled Metrics",
             f"- Headline ({summary.headline_unit}): `{summary.headline_balanced_accuracy}`",
-            f"- Window-level balanced accuracy: `{summary.window_balanced_accuracy}`",
             f"- Trial-level balanced accuracy: `{summary.trial_balanced_accuracy}` (n_trials={summary.n_trials})",
             f"- Subject-macro balanced accuracy: `{summary.subject_macro_balanced_accuracy}`",
+            f"- Stimulus-macro balanced accuracy: `{summary.stimulus_macro_balanced_accuracy}`",
+            f"- Window-level balanced accuracy: `{win_line}`",
             f"- Accuracy: `{pm.accuracy}` | Balanced Accuracy: `{pm.balanced_accuracy}` | Macro-F1: `{pm.macro_f1}`",
             f"- Cohen's Kappa: `{pm.cohen_kappa}` | MCC: `{pm.mcc}` | AUROC: `{pm.auroc}` | AUPRC: `{pm.auprc}`",
         ]

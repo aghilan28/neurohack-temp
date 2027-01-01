@@ -149,13 +149,19 @@ class AdaptiveSplitSelector:
                     f"found subjects={len(unique_subj)}, stimuli={len(unique_stim)}"
                 )
             raw_folds = []
+            skipped_cells: list[dict[str, str]] = []
             for s in unique_subj:
                 for t in unique_stim:
                     te_idx = np.array([i for i in range(n_obs) if subj_vals[i] == s and stim_vals[i] == t], dtype=int)
                     tr_idx = np.array([i for i in range(n_obs) if subj_vals[i] != s and stim_vals[i] != t], dtype=int)
-                    if te_idx.size == 0 or tr_idx.size == 0:
+                    if te_idx.size == 0:
+                        skipped_cells.append({"subject_id": str(s), "stimulus_id": str(t), "reason": "empty_test"})
+                        continue
+                    if tr_idx.size == 0:
+                        skipped_cells.append({"subject_id": str(s), "stimulus_id": str(t), "reason": "empty_train"})
                         continue
                     if np.unique(y[tr_idx]).size < 2:
+                        skipped_cells.append({"subject_id": str(s), "stimulus_id": str(t), "reason": "single_class_train"})
                         continue
                     raw_folds.append((tr_idx, te_idx))
             if len(raw_folds) < 2:
@@ -239,17 +245,24 @@ class AdaptiveSplitSelector:
             folds=tuple(boundaries),
         )
         stim_confounded = False
-        try:
-            stim_vals = resolve_axis_values(dataset, "stimulus_id")
-            if any(v is not None for v in stim_vals):
-                for b in boundaries:
-                    tr_st = {stim_vals[i] for i in b.train_indices if stim_vals[i] is not None}
-                    te_st = {stim_vals[i] for i in b.test_indices if stim_vals[i] is not None}
-                    if tr_st & te_st:
-                        stim_confounded = True
-                        break
-        except Exception:
-            stim_confounded = False
+        fallback_used = bool(
+            (dataset.metadata or {}).get("stimulus_id_fallback_used")
+            or (dataset.metadata or {}).get("stimulus_id_missing")
+        )
+        if fallback_used:
+            stim_confounded = True
+        else:
+            try:
+                stim_vals = resolve_axis_values(dataset, "stimulus_id")
+                if any(v is not None for v in stim_vals):
+                    for b in boundaries:
+                        tr_st = {stim_vals[i] for i in b.train_indices if stim_vals[i] is not None}
+                        te_st = {stim_vals[i] for i in b.test_indices if stim_vals[i] is not None}
+                        if tr_st & te_st:
+                            stim_confounded = True
+                            break
+            except Exception:
+                stim_confounded = False
 
         claim = derive_permitted_claim(
             requested_protocol=req_proto,

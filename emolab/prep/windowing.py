@@ -345,6 +345,7 @@ class WindowingEngine:
         win_refs: list[WindowRef] = []
         sample_refs: list[SampleRef] = []
         win_labels: list[int] = []
+        stimulus_id_fallback_used = False
 
         for ev_idx, ann in enumerate(sorted_anns):
             desc = str(ann["description"]).strip()
@@ -364,11 +365,11 @@ class WindowingEngine:
                 if "trial_id" in ann and ann["trial_id"] is not None
                 else Field.known(f"{parent_rec_id}_ev{ev_idx}", source="event_windowing")
             )
-            ev_stim_f = (
-                Field.known(str(ann["stimulus_id"]), source="event_annotation")
-                if "stimulus_id" in ann and ann["stimulus_id"] is not None
-                else Field.known(f"{parent_rec_id}_ev{ev_idx}", source="event_windowing")
-            )
+            if "stimulus_id" in ann and ann["stimulus_id"] is not None:
+                ev_stim_f = Field.known(str(ann["stimulus_id"]), source="event_annotation")
+            else:
+                stimulus_id_fallback_used = True
+                ev_stim_f = Field.known(f"{parent_rec_id}_ev{ev_idx}", source="event_windowing")
 
             start = onset_samp
             while start + win_samp <= end_bound:
@@ -395,6 +396,15 @@ class WindowingEngine:
 
         if not windows_data:
             raise WindowingError("Event-anchored windowing produced 0 valid windows")
+
+        if stimulus_id_fallback_used:
+            import warnings as _warn
+
+            _warn.warn(
+                "WindowingEngine.segment_by_annotations: annotations lack stimulus_id; falling back to per-recording IDs (P09 invalid).",
+                UserWarning,
+                stacklevel=2,
+            )
 
         new_ds = EEGDataset(
             identity=DatasetIdentity(
@@ -423,7 +433,9 @@ class WindowingEngine:
                     "step_samples": step_samp,
                     "stop_at_next_event": stop_at_next_event,
                     "n_events": len(sorted_anns),
+                    "stimulus_id_fallback_used": stimulus_id_fallback_used,
                 },
+                "stimulus_id_fallback_used": stimulus_id_fallback_used,
             },
         )
         return WindowingResult(

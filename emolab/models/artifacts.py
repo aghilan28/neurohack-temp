@@ -41,6 +41,12 @@ class ModelArtifactMetadata(BaseModel):
     fold_id: int = 0
     dataset_fingerprint: str = ""
     config_fingerprint: str = ""
+    aggregation_mode: str = "none"
+    aggregation_min_windows: int = 1
+    aggregation_reducer: str = "mean_stats"
+    subject_normalization_mode: str = "none"
+    subject_normalization_causal_prefix: Optional[int] = None
+    evaluation_config: dict[str, Any] = {}
 
 
 def save_model_artifact(

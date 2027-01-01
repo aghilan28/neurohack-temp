@@ -107,16 +107,26 @@ def cmd_run(
     ev = res.evaluation_summary
     headline_bacc = ev.headline_balanced_accuracy if ev.pooled_is_oof else ev.mean_fold_balanced_accuracy
     headline_src = ev.headline_unit if ev.pooled_is_oof else "mean_fold"
+    if ev.permitted_claim.stimulus_confounded:
+        import sys as _sys
+
+        print(
+            f"WARNING: Protocol {ev.protocol_id} is stimulus-confounded — do not present as stimulus-generalising.",
+            file=_sys.stderr,
+        )
     return {
         "run_id": res.run_id,
         "run_dir": str(res.run_dir),
         "model_id": res.model_id,
+        "protocol_id": ev.protocol_id,
         "balanced_accuracy": headline_bacc,
         "headline_balanced_accuracy": headline_bacc,
+        "headline_unit": ev.headline_unit,
         "headline_metric_source": headline_src,
         "window_balanced_accuracy": ev.window_balanced_accuracy,
         "trial_balanced_accuracy": ev.trial_balanced_accuracy,
         "subject_macro_balanced_accuracy": ev.subject_macro_balanced_accuracy,
+        "stimulus_macro_balanced_accuracy": ev.stimulus_macro_balanced_accuracy,
         "n_trials": ev.n_trials,
         "pooled_is_oof": ev.pooled_is_oof,
         "mean_fold_balanced_accuracy": ev.mean_fold_balanced_accuracy,

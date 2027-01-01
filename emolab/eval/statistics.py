@@ -67,6 +67,7 @@ class ErrorAnalysisReport(BaseModel):
     error_rate: float
     misclassified_sample_ids: tuple[str, ...]
     group_accuracies: dict[str, float]
+    stimulus_accuracies: dict[str, float] = {}
 
 
 def group_bootstrap_ci(
@@ -332,6 +333,14 @@ def analyze_errors(bundle: ModelEvaluationBundle) -> ErrorAnalysisReport:
         by_g.setdefault(g, []).append(bool(yt[i] == yp[i]))
     g_acc = {g: round(float(np.mean(vals)), 6) for g, vals in sorted(by_g.items())}
 
+    stim_acc: dict[str, float] = {}
+    if all(f.stimulus_ids for f in bundle.folds):
+        st_ids = tuple(st for f in bundle.folds for st in f.stimulus_ids)
+        by_st: dict[str, list[bool]] = {}
+        for i, st in enumerate(st_ids):
+            by_st.setdefault(st, []).append(bool(yt[i] == yp[i]))
+        stim_acc = {st: round(float(np.mean(vals)), 6) for st, vals in sorted(by_st.items())}
+
     return ErrorAnalysisReport(
         overall_class_counts=overall_counts,
         predicted_class_counts=pred_counts,
@@ -339,4 +348,5 @@ def analyze_errors(bundle: ModelEvaluationBundle) -> ErrorAnalysisReport:
         error_rate=round(float(np.mean(err_mask)), 6),
         misclassified_sample_ids=err_sids,
         group_accuracies=g_acc,
+        stimulus_accuracies=stim_acc,
     )

@@ -38,9 +38,10 @@ class EvaluationSummary(BaseModel):
     std_fold_balanced_accuracy: float = 0.0
     is_repeated_split: bool = False
     pooled_is_oof: bool = True
-    window_balanced_accuracy: float = 0.0
+    window_balanced_accuracy: Optional[float] = None
     trial_balanced_accuracy: Optional[float] = None
     subject_macro_balanced_accuracy: float = 0.0
+    stimulus_macro_balanced_accuracy: Optional[float] = None
     headline_unit: str = "window"
     headline_balanced_accuracy: float = 0.0
     n_trials: Optional[int] = None
@@ -64,6 +65,8 @@ class EvaluationEngine:
         trial_result: Optional[AggregatedResult] = None,
         headline_unit: str = "trial",
         n_windows_excluded: int = 0,
+        is_input_collapsed: bool = False,
+        n_trials_after_aggregation: Optional[int] = None,
     ) -> EvaluationSummary:
         yt, yp, ypr, _, gids = bundle.pooled_arrays()
         pooled = compute_classification_metrics(yt, yp, y_proba=ypr, class_names=bundle.class_names)
@@ -84,12 +87,28 @@ class EvaluationEngine:
         ]
         subj_macro_bacc = round(float(np.mean(subj_baccs)), 6) if subj_baccs else mean_bal
 
+        # Stimulus-macro balanced accuracy (when stimulus_ids are populated on folds, e.g. P09)
+        stim_macro_bacc: Optional[float] = None
+        if all(f.stimulus_ids for f in bundle.folds):
+            st_arr = np.asarray([st for f in bundle.folds for st in f.stimulus_ids], dtype=object)
+            st_baccs = [
+                balanced_accuracy_from_arrays(yt[st_arr == st], yp[st_arr == st])
+                for st in dict.fromkeys(st_arr.tolist())
+            ]
+            if st_baccs:
+                stim_macro_bacc = round(float(np.mean(st_baccs)), 6)
+
         is_repeated = bundle.is_repeated_split or bundle.protocol_id == "P05" or bundle.has_repeated_samples
         eval_warnings: list[str] = []
         if is_repeated:
             eval_warnings.append(
                 "Repeated-split evaluation detected (samples repeat across folds): "
                 "pooled_metrics are not 1-prediction-per-sample OOF; use fold_metrics and mean/std across splits."
+            )
+        if bundle.protocol_id == "P09":
+            std_bal = 0.0
+            eval_warnings.append(
+                "Per-fold metrics (n=1 trial/fold) are not meaningful for P09; use pooled/macro only. Fold SD suppressed."
             )
 
         unit = "group" if not bundle.permitted_claim.exploratory_only else "exploratory_unit"
@@ -121,14 +140,26 @@ class EvaluationEngine:
                 seed=seed,
             )
 
-        eff_unit = "trial" if (headline_unit == "trial" and trial_bacc is not None) else "window"
-        if headline_unit == "trial" and trial_bacc is None:
-            headline_bacc = subj_macro_bacc
-        elif eff_unit == "trial":
-            assert trial_bacc is not None
+        eff_unit: str
+        win_bacc: Optional[float]
+        if is_input_collapsed:
+            trial_bacc = pooled.balanced_accuracy
+            n_trials = n_trials_after_aggregation if n_trials_after_aggregation is not None else int(len(yt))
+            win_bacc = None
+            eff_unit = "trial" if headline_unit == "trial" else "window"
             headline_bacc = trial_bacc
+        elif trial_result is not None:
+            win_bacc = pooled.balanced_accuracy
+            eff_unit = "trial" if headline_unit == "trial" else "window"
+            headline_bacc = trial_bacc if eff_unit == "trial" else pooled.balanced_accuracy
+            assert headline_bacc is not None
         else:
+            win_bacc = pooled.balanced_accuracy
+            eff_unit = "window"
             headline_bacc = pooled.balanced_accuracy
+            eval_warnings.append(
+                "No trial-level aggregation performed; headline falls back to window-level pooled balanced accuracy."
+            )
 
         perm = None
         if n_permutations > 0:
@@ -156,9 +187,10 @@ class EvaluationEngine:
             std_fold_balanced_accuracy=std_bal,
             is_repeated_split=is_repeated,
             pooled_is_oof=not is_repeated,
-            window_balanced_accuracy=pooled.balanced_accuracy,
+            window_balanced_accuracy=win_bacc,
             trial_balanced_accuracy=trial_bacc,
             subject_macro_balanced_accuracy=subj_macro_bacc,
+            stimulus_macro_balanced_accuracy=stim_macro_bacc,
             headline_unit=eff_unit,
             headline_balanced_accuracy=headline_bacc,
             n_trials=n_trials,
