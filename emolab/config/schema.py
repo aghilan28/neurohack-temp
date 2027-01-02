@@ -62,6 +62,18 @@ class LabelConfig(_StrictModel):
                     raise ConfigError(
                         f"Label mapping '{raw_k}' -> {cid} out of range for class_names (0..{max_id})"
                     )
+        if self.task_type == TaskType.MULTICLASS_CLASSIFICATION and self.class_names:
+            if len(self.class_names) < 3:
+                raise ConfigError(
+                    f"multiclass_classification requires at least 3 class_names, got {self.class_names}"
+                )
+            if self.mapping:
+                mapped_ids = set(self.mapping.values())
+                expected_ids = set(range(len(self.class_names)))
+                if mapped_ids != expected_ids:
+                    raise ConfigError(
+                        f"multiclass_classification mapping values {sorted(mapped_ids)} must cover all class_ids {sorted(expected_ids)}"
+                    )
         return self
 
 
@@ -92,8 +104,15 @@ class PreprocessingConfig(_StrictModel):
 
 
 class SubjectNormConfig(_StrictModel):
-    mode: str = "none"  # none | zscore | robust | baseline_logratio
+    mode: str = "none"  # none | zscore | robust | baseline_logratio | causal
     causal_prefix_windows: Optional[int] = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_norm_mode(self) -> "SubjectNormConfig":
+        allowed = {"none", "zscore", "robust", "baseline_logratio", "causal"}
+        if self.mode not in allowed:
+            raise ConfigError(f"Unsupported subject_normalization.mode={self.mode!r}; allowed={sorted(allowed)}")
+        return self
 
 
 class FeatureConfig(_StrictModel):
@@ -116,6 +135,7 @@ class FeatureConfig(_StrictModel):
     time: dict[str, Any] = Field(default_factory=dict)
     reduce_dim: Optional[int] = Field(default=None, ge=1)
     whiten: bool = False
+    enforce_band_filter_alignment: bool = False
 
     @model_validator(mode="after")
     def _validate_features(self) -> "FeatureConfig":
@@ -139,6 +159,7 @@ class EvaluationConfig(_StrictModel):
     n_splits: int = Field(default=5, ge=2)
     seed: int = Field(default=42, ge=0)
     aggregation_mode: str = "mean_proba"  # none | mean_proba | median_proba | vote | mean_feature
+    aggregation_reducer: str = "mean_stats"  # mean_stats | mean
     aggregation_min_windows: int = Field(default=1, ge=1)
     headline_unit: str = "trial"  # window | trial
     required_protocols: tuple[str, ...] = ()
@@ -147,7 +168,17 @@ class EvaluationConfig(_StrictModel):
     workers: int = Field(default=1, ge=1)
 
     @model_validator(mode="after")
-    def _warn_deprecated_p09_folds(self) -> "EvaluationConfig":
+    def _validate_evaluation(self) -> "EvaluationConfig":
+        allowed_modes = {"none", "mean_proba", "median_proba", "vote", "mean_feature"}
+        if self.aggregation_mode not in allowed_modes:
+            raise ConfigError(
+                f"Unsupported evaluation.aggregation_mode={self.aggregation_mode!r}; allowed={sorted(allowed_modes)}"
+            )
+        allowed_reducers = {"mean_stats", "mean"}
+        if self.aggregation_reducer not in allowed_reducers:
+            raise ConfigError(
+                f"Unsupported evaluation.aggregation_reducer={self.aggregation_reducer!r}; allowed={sorted(allowed_reducers)}"
+            )
         if self.p09_stimulus_folds is not None:
             import warnings as _warn
 

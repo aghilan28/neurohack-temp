@@ -46,6 +46,28 @@ def assert_no_analytic_duplicates(families: tuple[str, ...]) -> None:
             raise FeatureExtractionError(f"Redundant feature families {sorted(present)}: {why}")
 
 
+def validate_band_filter_compatibility(
+    bands_hz: dict[str, tuple[float, float]],
+    prep_band_hz: Optional[tuple[float, float]],
+    sfreq_hz: Optional[float],
+) -> None:
+    """Ensure every configured feature band fits inside the Nyquist limit and preprocessing passband."""
+    nyq = (float(sfreq_hz) / 2.0) if sfreq_hz is not None else None
+    for bname, (lo, hi) in bands_hz.items():
+        if lo < 0 or hi <= lo:
+            raise FeatureExtractionError(f"Invalid frequency band {bname!r}=({lo}, {hi}); require 0 <= low < high")
+        if nyq is not None and hi > nyq:
+            raise FeatureExtractionError(
+                f"Feature band {bname!r}=({lo}, {hi}) Hz exceeds Nyquist={nyq} Hz"
+            )
+        if prep_band_hz is not None:
+            bp_lo, bp_hi = float(prep_band_hz[0]), float(prep_band_hz[1])
+            if lo < bp_lo or hi > bp_hi:
+                raise FeatureExtractionError(
+                    f"Feature band {bname!r}=({lo}, {hi}) Hz is incompatible with preprocessing band_hz=({bp_lo}, {bp_hi}) Hz"
+                )
+
+
 def _subset_dataset_slice(dataset: EEGDataset, lo: int, hi: int) -> EEGDataset:
     sl = slice(lo, hi)
     return _dc_replace(
@@ -125,6 +147,17 @@ class FeatureEngine:
             selected_families = config.features.families
             if not getattr(config.features, "allow_redundant_families", False):
                 assert_no_analytic_duplicates(selected_families)
+            if getattr(config.features, "enforce_band_filter_alignment", False):
+                sf_val = (
+                    float(dataset.sampling_frequency.value)
+                    if dataset.sampling_frequency.value is not None
+                    else config.signal.sfreq_hz
+                )
+                validate_band_filter_compatibility(
+                    config.features.bands_hz,
+                    config.preprocessing.band_hz,
+                    sf_val,
+                )
             time_fams = {"hjorth", "moments"}
             freq_fams = {"rbp", "log_power", "rel_power", "de", "spec_ent"}
             asym_fams = {"dasm", "rasm"}

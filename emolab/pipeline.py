@@ -47,6 +47,23 @@ _RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _logger = get_logger(__name__)
 
 
+def _composite_trial_key(sample: Any) -> str:
+    """Build a globally unique composite trial key ``subject::session::trial``."""
+    if sample.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} and sample.trial_id.value:
+        s_part = (
+            str(sample.subject_id.value)
+            if sample.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and sample.subject_id.value
+            else "nosubj"
+        )
+        sess_part = (
+            str(sample.session_id.value)
+            if sample.session_id.state in {FieldState.KNOWN, FieldState.DECLARED} and sample.session_id.value
+            else "nosess"
+        )
+        return f"{s_part}::{sess_part}::{sample.trial_id.value}"
+    return str(sample.sample_id)
+
+
 def _validate_run_id(run_id: str, base_runs: Path) -> Path:
     if not _RUN_ID_PATTERN.match(run_id) or ".." in run_id:
         raise ValueError(
@@ -154,8 +171,10 @@ class NeuroVisionPipeline:
 
         # ACC2-08: Run QC (flag or exclude) and actually remove excluded windows before feature extraction
         n_windows_excluded = 0
+        qc_exclusion_summary: Optional[dict[str, Any]] = None
         if config.preprocessing.qc_enabled and prepared_ds.representation_type == RepresentationType.EPOCHED_EEG:
             from dataclasses import replace as _dc_replace_qc
+            from emolab.prep.exceptions import PolicyError
             from emolab.prep.qc import QualityControlEngine
 
             qc_cfg = dict(config.preprocessing.qc or {})
@@ -177,15 +196,55 @@ class NeuroVisionPipeline:
                         and s.sample_id not in bad_ids
                     )
                 ]
-                if len(keep_idx) < len(prepared_ds.samples):
-                    n_windows_excluded = len(prepared_ds.samples) - len(keep_idx)
+                drop_idx = [i for i in range(len(prepared_ds.samples)) if i not in set(keep_idx)]
+                if drop_idx:
+                    n_windows_excluded = len(drop_idx)
+                    before_dist = (
+                        {int(k): int(v) for k, v in zip(*np.unique(prepared_ds.labels, return_counts=True))}
+                        if prepared_ds.labels is not None
+                        else {}
+                    )
+                    if not keep_idx:
+                        raise PolicyError(
+                            f"QC exclusion removed all {len(prepared_ds.samples)} windows; cannot continue",
+                            context={"n_windows_excluded": n_windows_excluded},
+                        )
+                    after_labels = prepared_ds.labels[keep_idx] if prepared_ds.labels is not None else None
+                    after_dist = (
+                        {int(k): int(v) for k, v in zip(*np.unique(after_labels, return_counts=True))}
+                        if after_labels is not None
+                        else {}
+                    )
+                    affected_trials = sorted({_composite_trial_key(prepared_ds.samples[i]) for i in drop_idx})
+                    affected_subjects = sorted({
+                        str(prepared_ds.samples[i].subject_id.value)
+                        if prepared_ds.samples[i].subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and prepared_ds.samples[i].subject_id.value
+                        else "unknown"
+                        for i in drop_idx
+                    })
+                    exclusion_reasons = sorted({exc.reason for exc in qc_res.exclusions if exc.scope == "epoch"})
+                    qc_exclusion_summary = {
+                        "n_windows_before": len(prepared_ds.samples),
+                        "n_windows_after": len(keep_idx),
+                        "n_windows_excluded": n_windows_excluded,
+                        "affected_trials_count": len(affected_trials),
+                        "affected_subjects": affected_subjects,
+                        "exclusion_reasons": exclusion_reasons,
+                        "class_distribution_before": before_dist,
+                        "class_distribution_after": after_dist,
+                    }
+                    if before_dist and set(after_dist.keys()) != set(before_dist.keys()):
+                        raise PolicyError(
+                            f"QC exclusion removed entire class(es): before={before_dist}, after={after_dist}",
+                            context=qc_exclusion_summary,
+                        )
                     _logger.info("QC excluded %d/%d windows", n_windows_excluded, len(prepared_ds.samples))
                     prepared_ds = _dc_replace_qc(
                         prepared_ds,
                         data=prepared_ds.data[keep_idx],
                         samples=tuple(prepared_ds.samples[i] for i in keep_idx),
                         windows=tuple(prepared_ds.windows[i] for i in keep_idx) if prepared_ds.windows else (),
-                        labels=prepared_ds.labels[keep_idx] if prepared_ds.labels is not None else None,
+                        labels=after_labels,
                     )
 
         # 2. Check model eligibility & representation routing (Phase 8)
@@ -321,23 +380,20 @@ class NeuroVisionPipeline:
             from dataclasses import replace as _dc_replace_agg
             from emolab.eval.aggregation import aggregate_features
 
-            t_keys_list: list[str] = []
-            for s in feat_ds.samples:
-                if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.trial_id.value:
-                    s_part = str(s.subject_id.value) if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value else "nosubj"
-                    sess_part = str(s.session_id.value) if s.session_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.session_id.value else "nosess"
-                    t_keys_list.append(f"{s_part}::{sess_part}::{s.trial_id.value}")
-                else:
-                    t_keys_list.append(s.sample_id)
+            eff_reducer = config.evaluation.aggregation_reducer
+            t_keys_list = [_composite_trial_key(s) for s in feat_ds.samples]
             agg_f = aggregate_features(
                 feat_ds.data,
                 tuple(t_keys_list),
                 y=feat_ds.labels,
-                reducer="mean_stats",
+                reducer=eff_reducer,
                 min_windows=config.evaluation.aggregation_min_windows,
             )
             f_idx = list(agg_f.first_indices)
-            new_names = tuple(f"{n}__mean" for n in feat_ds.feature_names) + tuple(f"{n}__std" for n in feat_ds.feature_names)
+            if eff_reducer == "mean":
+                new_names = tuple(f"{n}__mean" for n in feat_ds.feature_names)
+            else:
+                new_names = tuple(f"{n}__mean" for n in feat_ds.feature_names) + tuple(f"{n}__std" for n in feat_ds.feature_names)
             feat_ds = _dc_replace_agg(
                 feat_ds,
                 data=agg_f.X,
@@ -602,11 +658,7 @@ class NeuroVisionPipeline:
         if config.evaluation.aggregation_mode not in {"none", "mean_feature"} and split_ds.samples and plan.manifest.protocol_id != "P05":
             yt_all, yp_all, ypr_all, sids_all, gids_all = bundle.pooled_arrays()
             sid_to_trial = {
-                s.sample_id: (
-                    str(s.trial_id.value)
-                    if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.trial_id.value
-                    else s.sample_id
-                )
+                s.sample_id: _composite_trial_key(s)
                 for s in split_ds.samples
             }
             trial_keys = tuple(sid_to_trial.get(sid, sid) for sid in sids_all)
@@ -638,6 +690,8 @@ class NeuroVisionPipeline:
             is_input_collapsed=is_input_collapsed,
             n_trials_after_aggregation=n_trials_after_aggregation,
         )
+        if trial_agg is not None and trial_agg.dropped_trials:
+            aggregation_dropped_trials += len(trial_agg.dropped_trials)
         if aggregation_dropped_trials > 0:
             summary = summary.model_copy(update={"aggregation_dropped_trials": aggregation_dropped_trials})
 
@@ -718,6 +772,7 @@ class NeuroVisionPipeline:
             "preprocessing_state": prepared_ds.preprocessing_state.model_dump(mode="json"),
             "provenance": prep_res.provenance.model_dump(mode="json"),
             "qc_report": prep_res.qc_report.model_dump(mode="json") if prep_res.qc_report is not None else None,
+            "qc_exclusion_summary": qc_exclusion_summary,
         }
         (run_dir / "preprocessing" / "qc_report.json").write_text(
             json.dumps(prep_payload, indent=2, sort_keys=True), encoding="utf-8"
@@ -802,7 +857,7 @@ class NeuroVisionPipeline:
                 config_fingerprint=cfg_fp,
                 aggregation_mode=config.evaluation.aggregation_mode,
                 aggregation_min_windows=config.evaluation.aggregation_min_windows,
-                aggregation_reducer="mean_stats",
+                aggregation_reducer=config.evaluation.aggregation_reducer,
                 subject_normalization_mode=subj_norm_cfg.mode,
                 subject_normalization_causal_prefix=subj_norm_cfg.causal_prefix_windows,
                 evaluation_config=config.evaluation.model_dump(mode="json"),
@@ -811,13 +866,14 @@ class NeuroVisionPipeline:
 
         pred_path: Optional[Path] = None
         if config.output.save_predictions:
-            _, yp, ypr, sids, _ = bundle.pooled_arrays()
+            yt_out, yp, ypr, sids, _ = bundle.pooled_arrays()
             pred_path = self.pred_exp.export_csv(
                 run_dir / "predictions" / "oof_predictions.csv",
                 sample_ids=sids,
                 y_pred=yp,
                 class_names=class_names,
                 y_proba=ypr,
+                y_true=yt_out,
                 allow_duplicate_ids=(plan.manifest.protocol_id == "P05"),
             )
         pooled_sids = tuple(sid for fr in fold_records for sid in fr.sample_ids)
@@ -1035,18 +1091,14 @@ class NeuroVisionPipeline:
             if agg_mode == "mean_feature" and sample_ds.samples:
                 from emolab.eval.aggregation import aggregate_features
 
-                t_keys_pred: list[str] = []
-                for s in sample_ds.samples:
-                    if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.trial_id.value:
-                        sp = str(s.subject_id.value) if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value else "nosubj"
-                        ss = str(s.session_id.value) if s.session_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.session_id.value else "nosess"
-                        t_keys_pred.append(f"{sp}::{ss}::{s.trial_id.value}")
-                    else:
-                        t_keys_pred.append(s.sample_id)
+                t_keys_pred = [_composite_trial_key(s) for s in sample_ds.samples]
                 # Label consistency check skipped during prediction (labels unavailable)
                 agg_p = aggregate_features(X, tuple(t_keys_pred), reducer=agg_reducer, min_windows=agg_min_win)
                 X = agg_p.X
-                actual_names = tuple(f"{n}__mean" for n in actual_names) + tuple(f"{n}__std" for n in actual_names)
+                if agg_reducer == "mean":
+                    actual_names = tuple(f"{n}__mean" for n in actual_names)
+                else:
+                    actual_names = tuple(f"{n}__mean" for n in actual_names) + tuple(f"{n}__std" for n in actual_names)
                 pred_samples = tuple(sample_ds.samples[i] for i in agg_p.first_indices)
 
             expected_names = tuple(meta.get("feature_names") or ())

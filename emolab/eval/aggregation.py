@@ -19,6 +19,7 @@ class AggregatedResult:
     trial_group_ids: tuple[str, ...]
     n_windows_per_trial: tuple[int, ...]
     dropped_trials: tuple[str, ...]
+    n_ties: int = 0
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,7 @@ def aggregate_oof(
     out_gids: list[str] = []
     out_counts: list[int] = []
     dropped: list[str] = []
+    n_ties = 0
 
     cls_arr = np.asarray(class_ids, dtype=np.int64)
     for tk, idxs in by_trial.items():
@@ -155,6 +157,9 @@ def aggregate_oof(
             # Deterministic majority vote over window predictions (never reads y_true)
             preds = [int(y_pred[i]) for i in idxs]
             counts = {c: preds.count(c) for c in cls_arr.tolist()}
+            max_cnt = max(counts.values()) if counts else 0
+            if sum(1 for v in counts.values() if v == max_cnt) > 1:
+                n_ties += 1
             best_c = max(cls_arr.tolist(), key=lambda c: (counts.get(c, 0), -c))
             out_yp.append(int(best_c))
             if y_proba is not None:
@@ -175,4 +180,5 @@ def aggregate_oof(
         trial_group_ids=tuple(out_gids),
         n_windows_per_trial=tuple(out_counts),
         dropped_trials=tuple(dropped),
+        n_ties=n_ties,
     )

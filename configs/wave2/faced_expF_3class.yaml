@@ -1,0 +1,58 @@
+project:
+  name: neurovision-faced-wave2-expF-3class
+  track: BioGen
+  log_level: INFO
+dataset:
+  path: D:\EEG_DATASETS\FACED
+  dataset_id: faced_nm000112_25subj
+  representation: continuous_eeg
+  adapter_id: container_eeg
+signal:
+  powerline_hz: 50.0
+preprocessing:
+  resample_hz: 128.0
+  band_hz: [1.0, 40.0]
+  reference: average
+  filter_after_resample: true
+  qc_enabled: true
+  qc:
+    exclusion_policy: flag
+    p2p_uv: 150.0
+    kurtosis_max: 10.0
+    emg_ratio_sigma: 3.0
+features:
+  families: [moments]
+  window_sec: 8.0
+  overlap: 0.0
+  representation: tabular
+  subject_normalization:
+    mode: robust
+labels:
+  target_field: binary_label
+  task_type: multiclass_classification
+  mapping:
+    negative: 0
+    neutral: 1
+    positive: 2
+  class_names: [negative, neutral, positive]
+  missing_policy: drop
+evaluation:
+  protocol_id: P09
+  n_splits: 5
+  seed: 42
+  aggregation_mode: mean_feature
+  aggregation_reducer: mean_stats
+  aggregation_min_windows: 2
+  headline_unit: trial
+  required_protocols: []
+  claim_gate: strict
+  workers: 4
+model:
+  model_id: L1_LOGREG
+  params:
+    C: 0.1
+    max_iter: 2000
+    tol: 0.001
+output:
+  save_predictions: true
+  refit_on_all_data: false

@@ -6,6 +6,7 @@
 | w2_faced_expA_hjorth_only | L1_LOGREG | trial | 0.5367 | 0.5367 | 0.5367 | [0.5016, 0.5684] | 600 | None |
 | w2_faced_expA_moments_asym | L1_LOGREG | trial | 0.5667 | 0.5667 | 0.5667 | [0.5150, 0.6085] | 600 | None |
 | w2_faced_expA_moments_only | L1_LOGREG | trial | 0.6033 | 0.6033 | 0.6033 | [0.5533, 0.6434] | 600 | None |
+| w2_faced_expA_moments_ratios | L1_LOGREG | trial | 0.5867 | 0.5867 | 0.5867 | [0.5549, 0.6184] | 600 | double_disjoint |
 | w2_faced_expA_ratios | L1_LOGREG | trial | 0.5833 | 0.5833 | 0.5833 | [0.5450, 0.6184] | 600 | None |
 | w2_faced_expA_rbp_only | L1_LOGREG | trial | 0.5150 | 0.5150 | 0.5150 | [0.4816, 0.5450] | 600 | None |
 | w2_faced_expA_rbp_specent | L1_LOGREG | trial | 0.5167 | 0.5167 | 0.5167 | [0.4833, 0.5534] | 600 | None |
@@ -13,7 +14,17 @@
 | w2_faced_expB_fusion_balanced | L8_TS_FUSION | window | 0.5496 | 0.5495 | 0.5445 | [0.5187, 0.5739] | None | None |
 | w2_faced_expB_fusion_late | L8_TS_FUSION | window | 0.5444 | 0.5444 | 0.5441 | [0.5217, 0.5686] | None | None |
 | w2_faced_expB_fusion_late_v2 | L8_TS_FUSION | window | 0.5444 | 0.5444 | 0.5441 | [0.5217, 0.5686] | None | None |
+| w2_faced_expC_meanfeat_4s | L1_LOGREG | trial | 0.6017 | 0.6017 | 0.6017 | [0.5583, 0.6468] | 600 | double_disjoint |
+| w2_faced_expC_meanfeat_8s_no_std | L1_LOGREG | trial | 0.6350 | 0.6350 | 0.6350 | [0.5833, 0.6784] | 600 | double_disjoint |
+| w2_faced_expC_meanproba_8s | L1_LOGREG | trial | 0.6100 | 0.5742 | 0.5721 | [0.5666, 0.6452] | 600 | double_disjoint |
+| w2_faced_expC_vote_8s | L1_LOGREG | trial | 0.6000 | 0.5742 | 0.5721 | [0.5517, 0.6468] | 600 | double_disjoint |
 | w2_faced_expD_lda | L2_LDA | trial | 0.5317 | 0.5317 | 0.5317 | [0.4882, 0.5733] | 600 | None |
 | w2_faced_expD_moments_lda | L2_LDA | trial | 0.5733 | 0.5733 | 0.5733 | [0.5282, 0.6134] | 600 | None |
 | w2_faced_expD_moments_logreg_c1 | L1_LOGREG | trial | 0.5800 | 0.5800 | 0.5800 | [0.5266, 0.6317] | 600 | None |
 | w2_faced_expD_svm_rbf | L3_SVM | trial | 0.5367 | 0.5367 | 0.5367 | [0.4983, 0.5717] | 600 | None |
+| w2_faced_expE_band_align | L1_LOGREG | trial | 0.5650 | 0.5650 | 0.5650 | [0.5299, 0.6000] | 600 | double_disjoint |
+| w2_faced_expE_causal_norm | L1_LOGREG | trial | 0.5517 | 0.5517 | 0.5517 | [0.5015, 0.5934] | 600 | double_disjoint |
+| w2_faced_expE_no_norm | L1_LOGREG | trial | 0.5533 | 0.5533 | 0.5533 | [0.5150, 0.5884] | 600 | double_disjoint |
+| w2_faced_expE_qc_exclude | L1_LOGREG | trial | 0.5346 | 0.5166 | 0.5449 | [0.4665, 0.6020] | 305 | double_disjoint |
+| w2_faced_expE_zscore | L1_LOGREG | trial | 0.6183 | 0.6183 | 0.6183 | [0.5667, 0.6585] | 600 | double_disjoint |
+| w2_faced_expF_3class | L1_LOGREG | trial | 0.4711 | 0.4711 | 0.5057 | [0.4167, 0.5223] | 700 | double_disjoint |

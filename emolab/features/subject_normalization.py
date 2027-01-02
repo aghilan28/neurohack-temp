@@ -14,7 +14,7 @@ class SubjectNormalizer(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    mode: Literal["none", "zscore", "robust", "baseline_logratio"] = "robust"
+    mode: Literal["none", "zscore", "robust", "baseline_logratio", "causal"] = "robust"
     eps: float = 1e-8
     causal_prefix_windows: Optional[int] = None
 
@@ -51,6 +51,23 @@ class SubjectNormalizer(BaseModel):
         for sid in dict.fromkeys(subject_ids):
             idx = np.flatnonzero(subj_arr == sid)
             sub_X = arr[idx]
+
+            if eff_mode == "causal":
+                # Strict causal normalization: window t only uses history [0..t] (never future windows > t).
+                normed_sub = np.empty_like(sub_X)
+                for t in range(sub_X.shape[0]):
+                    hist = sub_X[: t + 1]
+                    if self.causal_prefix_windows is not None and hist.shape[0] > self.causal_prefix_windows:
+                        hist = hist[-self.causal_prefix_windows :]
+                    c_t = np.nanmean(hist, axis=0)
+                    s_t = np.nanstd(hist, axis=0) + self.eps if hist.shape[0] >= 2 else np.ones(arr.shape[1], dtype=np.float64)
+                    c_t = np.where(np.isfinite(c_t), c_t, 0.0)
+                    s_t = np.where(np.isfinite(s_t) & (s_t > 0.0), s_t, 1.0)
+                    normed_sub[t] = (sub_X[t] - c_t) / s_t
+                out[idx] = normed_sub
+                stats[str(sid)] = (c_t, s_t)
+                continue
+
             ref_X = sub_X[: self.causal_prefix_windows] if self.causal_prefix_windows else sub_X
 
             if eff_mode == "baseline_logratio":

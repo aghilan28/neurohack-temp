@@ -67,14 +67,20 @@ class PredictionExporter:
         y_pred: np.ndarray,
         class_names: tuple[str, ...],
         y_proba: Optional[np.ndarray] = None,
+        y_true: Optional[np.ndarray] = None,
         schema: Optional[SubmissionSchema] = None,
         overwrite: bool = False,
         allow_duplicate_ids: bool = False,
     ) -> Path:
         sc = schema or SubmissionSchema()
         _validate_prediction_inputs(sample_ids, y_pred, class_names, y_proba, allow_duplicate_ids=allow_duplicate_ids)
+        if y_true is not None and len(y_true) != len(sample_ids):
+            raise ValueError(f"y_true ({len(y_true)}) != sample_ids ({len(sample_ids)})")
 
-        headers = [sc.id_column, sc.prediction_column]
+        headers = [sc.id_column]
+        if y_true is not None:
+            headers.append("y_true")
+        headers.append(sc.prediction_column)
         if sc.include_probabilities and y_proba is not None:
             headers.extend(f"{sc.probability_prefix}{c}" for c in class_names)
 
@@ -92,7 +98,11 @@ class PredictionExporter:
             w.writerow(headers)
             for i, sid in enumerate(sample_ids):
                 pred_label = class_names[int(y_pred[i])]
-                row: list[Any] = [sid, pred_label]
+                row: list[Any] = [sid]
+                if y_true is not None:
+                    yt_v = int(y_true[i])
+                    row.append(class_names[yt_v] if 0 <= yt_v < len(class_names) else str(yt_v))
+                row.append(pred_label)
                 if sc.include_probabilities and y_proba is not None:
                     row.extend(round(float(p), 6) for p in y_proba[i])
                 w.writerow(row)
