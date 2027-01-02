@@ -1,0 +1,19 @@
+{
+  "emotion_p01_bacc": 0.625,
+  "emotion_permutation_test": {
+    "metric_name": "balanced_accuracy",
+    "observed_score": 0.625,
+    "p_value": 0.009901,
+    "n_permutations": 100,
+    "permutation_unit": "group",
+    "null_mean": 0.504233,
+    "null_std": 0.020922,
+    "supported": true,
+    "limitations": []
+  },
+  "stimulus_probe_p01_bacc": 0.126667,
+  "stimulus_chance": 0.041667,
+  "n_trials": 600,
+  "n_unique_stimuli": 24,
+  "n_unique_subjects": 25
+}
