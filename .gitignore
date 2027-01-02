@@ -16,8 +16,9 @@ dist/
 .ruff_cache/
 .mypy_cache/
 
-# Experiment runs, logs, and generated artifacts
+# Experiment runs, logs, caches, and generated artifacts
 runs/
+.cache/
 *.log
 
 # Raw/processed EEG datasets (never commit datasets)

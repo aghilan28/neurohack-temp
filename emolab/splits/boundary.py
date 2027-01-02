@@ -53,6 +53,7 @@ class SplitManifest(BaseModel):
     config_fingerprint: str
     enforced_disjoint_keys: tuple[str, ...]
     folds: tuple[SplitBoundary, ...]
+    skipped_cells: tuple[dict[str, str], ...] = ()
     manifest_sha256: str = ""
 
     def compute_digest(self) -> str:

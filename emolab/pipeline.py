@@ -127,129 +127,9 @@ class NeuroVisionPipeline:
         if run_id is not None:
             _validate_run_id(run_id, base_runs)
 
-        if dataset is None:
-            src = source or config.dataset.path
-            if src is None:
-                raise ValueError("Either dataset, source, or config.dataset.path must be provided")
-            ing = self.ingest_svc.ingest(src, config=config, mapping=mapping)
-            cur_ds = ing.dataset
-        else:
-            cur_ds = dataset
-
-        # 1. Preprocessing & optional windowing (ACC-06: filter/resample/reference CONTINUOUS_EEG before epoching)
-        _logger.info("Stage 1/4: Preprocessing dataset (shape=%s, rep=%s)", cur_ds.data.shape, cur_ds.representation_type.value)
-        if cur_ds.representation_type == RepresentationType.CONTINUOUS_EEG:
-            prep_res = self.prep_eng.run_continuous(
-                cur_ds,
-                config,
-                profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
-                target_unit=config.signal.units,
-            )
-            win_cfg = WindowingConfig(
-                window_sec=config.features.window_sec,
-                overlap=config.features.overlap,
-            )
-            if prep_res.dataset.metadata.get("event_annotations") and prep_res.dataset.metadata.get("label_mapping_resolved"):
-                w_ds = WindowingEngine().segment_by_annotations(
-                    prep_res.dataset,
-                    win_cfg,
-                    prep_res.dataset.metadata["event_annotations"],
-                    prep_res.dataset.metadata["label_mapping_resolved"],
-                ).dataset
-            else:
-                w_ds = WindowingEngine().segment(prep_res.dataset, win_cfg).dataset
-            prepared_ds = w_ds
-        else:
-            prep_res = self.prep_eng.run(
-                cur_ds,
-                config,
-                profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
-                target_unit=config.signal.units,
-                window_cfg=None,
-            )
-            prepared_ds = prep_res.dataset
-
-        # ACC2-08: Run QC (flag or exclude) and actually remove excluded windows before feature extraction
-        n_windows_excluded = 0
-        qc_exclusion_summary: Optional[dict[str, Any]] = None
-        if config.preprocessing.qc_enabled and prepared_ds.representation_type == RepresentationType.EPOCHED_EEG:
-            from dataclasses import replace as _dc_replace_qc
-            from emolab.prep.exceptions import PolicyError
-            from emolab.prep.qc import QualityControlEngine
-
-            qc_cfg = dict(config.preprocessing.qc or {})
-            qc_eng = QualityControlEngine(**qc_cfg) if qc_cfg else self.prep_eng.qc_eng if hasattr(self.prep_eng, "qc_eng") else QualityControlEngine()
-            qc_res = qc_eng.evaluate(prepared_ds)
-            prep_res = _dc_replace_qc(prep_res, qc_report=qc_res)
-            if qc_res.exclusions and qc_cfg.get("exclusion_policy", "none") == "exclude":
-                bad_ids = {
-                    str(wid)
-                    for exc in qc_res.exclusions
-                    if exc.scope == "epoch"
-                    for wid in exc.excluded_identities
-                }
-                keep_idx = [
-                    i for i, s in enumerate(prepared_ds.samples)
-                    if (
-                        str(i) not in bad_ids
-                        and (str(s.window_id.value) if s.window_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.window_id.value is not None else str(i)) not in bad_ids
-                        and s.sample_id not in bad_ids
-                    )
-                ]
-                drop_idx = [i for i in range(len(prepared_ds.samples)) if i not in set(keep_idx)]
-                if drop_idx:
-                    n_windows_excluded = len(drop_idx)
-                    before_dist = (
-                        {int(k): int(v) for k, v in zip(*np.unique(prepared_ds.labels, return_counts=True))}
-                        if prepared_ds.labels is not None
-                        else {}
-                    )
-                    if not keep_idx:
-                        raise PolicyError(
-                            f"QC exclusion removed all {len(prepared_ds.samples)} windows; cannot continue",
-                            context={"n_windows_excluded": n_windows_excluded},
-                        )
-                    after_labels = prepared_ds.labels[keep_idx] if prepared_ds.labels is not None else None
-                    after_dist = (
-                        {int(k): int(v) for k, v in zip(*np.unique(after_labels, return_counts=True))}
-                        if after_labels is not None
-                        else {}
-                    )
-                    affected_trials = sorted({_composite_trial_key(prepared_ds.samples[i]) for i in drop_idx})
-                    affected_subjects = sorted({
-                        str(prepared_ds.samples[i].subject_id.value)
-                        if prepared_ds.samples[i].subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and prepared_ds.samples[i].subject_id.value
-                        else "unknown"
-                        for i in drop_idx
-                    })
-                    exclusion_reasons = sorted({exc.reason for exc in qc_res.exclusions if exc.scope == "epoch"})
-                    qc_exclusion_summary = {
-                        "n_windows_before": len(prepared_ds.samples),
-                        "n_windows_after": len(keep_idx),
-                        "n_windows_excluded": n_windows_excluded,
-                        "affected_trials_count": len(affected_trials),
-                        "affected_subjects": affected_subjects,
-                        "exclusion_reasons": exclusion_reasons,
-                        "class_distribution_before": before_dist,
-                        "class_distribution_after": after_dist,
-                    }
-                    if before_dist and set(after_dist.keys()) != set(before_dist.keys()):
-                        raise PolicyError(
-                            f"QC exclusion removed entire class(es): before={before_dist}, after={after_dist}",
-                            context=qc_exclusion_summary,
-                        )
-                    _logger.info("QC excluded %d/%d windows", n_windows_excluded, len(prepared_ds.samples))
-                    prepared_ds = _dc_replace_qc(
-                        prepared_ds,
-                        data=prepared_ds.data[keep_idx],
-                        samples=tuple(prepared_ds.samples[i] for i in keep_idx),
-                        windows=tuple(prepared_ds.windows[i] for i in keep_idx) if prepared_ds.windows else (),
-                        labels=after_labels,
-                    )
-
-        # 2. Check model eligibility & representation routing (Phase 8)
+        inventory_report = None
+        stream_res = None
         model_id = config.model.model_id
-        _logger.info("Stage 2/4: Extracting features for model=%s (shape=%s)", model_id, prepared_ds.data.shape)
         spec = self.model_reg.get_spec(model_id)
         req_rep = spec.required_representation  # "tabular" | "covariance" | "tensor"
         if "representation" in config.features.model_fields_set and config.features.representation != req_rep:
@@ -258,153 +138,334 @@ class NeuroVisionPipeline:
                 f"with model {model_id!r} (requires {req_rep!r})"
             )
 
+        if dataset is None:
+            src = source or config.dataset.path
+            if src is None:
+                raise ValueError("Either dataset, source, or config.dataset.path must be provided")
+            if Path(src).is_dir():
+                from emolab.ingest.inventory import validate_bids_eeg_inventory
+
+                inventory_report = validate_bids_eeg_inventory(
+                    src,
+                    expected_subjects=config.dataset.expected_subjects,
+                    target_field=config.labels.target_field,
+                    label_mapping=config.labels.mapping,
+                    fail_on_incomplete=(config.dataset.expected_subjects is not None),
+                )
+            from emolab.pipeline_streaming import stream_prepare_directory
+
+            stream_res = stream_prepare_directory(
+                src,
+                config,
+                ingest_svc=self.ingest_svc,
+                prep_eng=self.prep_eng,
+                feat_eng=self.feat_eng,
+                req_rep=req_rep,
+                mapping=mapping,
+            )
+            if stream_res is None:
+                ing = self.ingest_svc.ingest(src, config=config, mapping=mapping)
+                cur_ds = ing.dataset
+            else:
+                cur_ds = None
+        else:
+            cur_ds = dataset
+
+        n_windows_excluded = 0
+        qc_exclusion_summary: Optional[dict[str, Any]] = None
         has_cov = False
         cov_res = None
-        if req_rep == "covariance":
-            cov_res = self.feat_eng.extract_covariance(prepared_ds)
-            if not cov_res.valid:
-                raise CovarianceValidationError(
-                    f"Covariance matrices failed strict SPD validation for Riemannian routing at indices {cov_res.invalid_indices}",
-                    context={"invalid_indices": cov_res.invalid_indices},
-                )
-            has_cov = cov_res.valid
-            feat_ds = prepared_ds
-        elif req_rep == "fusion":
-            cov_res = self.feat_eng.extract_covariance(prepared_ds)
-            if not cov_res.valid:
-                raise CovarianceValidationError(
-                    f"Covariance matrices failed strict SPD validation for fusion routing at indices {cov_res.invalid_indices}",
-                    context={"invalid_indices": cov_res.invalid_indices},
-                )
-            has_cov = cov_res.valid
-            feat_ds, _ = self.feat_eng.extract_tabular(prepared_ds, config=config)
-        elif req_rep == "tabular":
-            feat_ds, _ = self.feat_eng.extract_tabular(prepared_ds, config=config)
-        else:
-            feat_ds = prepared_ds
-
-        # ACC2-01 & ACC-02: Within-subject / per-recording normalization (cov + tab) without cross-subject leakage
         ledger = FitLedger()
-        subj_keys = tuple(
-            str(s.subject_id.value)
-            if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value
-            else s.sample_id
-            for s in feat_ds.samples
-        ) if feat_ds.samples else ()
-
-        cov_mats = cov_res.matrices if cov_res is not None else None
-        if cov_mats is not None and req_rep in {"covariance", "fusion"} and subj_keys:
-            from emolab.models.riemannian import per_subject_recenter
-            from emolab.splits.ledger import FitLedgerEntry, OperationCategory
-
-            cov_mats = per_subject_recenter(cov_mats, subj_keys)
-            subj_arr_cov = np.asarray(subj_keys, dtype=object)
-            for s_id in dict.fromkeys(subj_keys):
-                s_idxs = tuple(int(i) for i in np.flatnonzero(subj_arr_cov == s_id))
-                ledger.record(
-                    FitLedgerEntry(
-                        fit_id=f"within_subj_cov_{s_id}",
-                        component_name="PerSubjectRiemannianRecenter",
-                        operation_category=OperationCategory.WITHIN_SUBJECT_TRANSFORM,
-                        experiment_id="pre_split",
-                        protocol_id=str(config.evaluation.protocol_id or "auto"),
-                        fold_id=-1,
-                        train_sample_fingerprint=str(s_id),
-                        train_sample_fingerprint_indices=s_idxs,
-                        authorized=True,
-                        executed=True,
-                        reason="within_subject_only",
-                    )
-                )
-
-        subj_norm_cfg = config.features.subject_normalization
-        if subj_norm_cfg.mode != "none" and req_rep in {"tabular", "fusion"} and feat_ds.samples:
-            from dataclasses import replace as _dc_replace_sn
-            from emolab.config import ConfigError
-            from emolab.features.subject_normalization import SubjectNormalizer
-            from emolab.splits.ledger import FitLedgerEntry, OperationCategory
-
-            baseline_mask = None
-            raw_bmask = feat_ds.metadata.get("baseline_mask") if feat_ds.metadata else None
-            if raw_bmask is not None and len(raw_bmask) == len(feat_ds.samples):
-                baseline_mask = np.asarray(raw_bmask, dtype=bool)
-            elif feat_ds.metadata and feat_ds.metadata.get("event_annotations"):
-                rest_trials = {
-                    str(ev.get("trial_id"))
-                    for ev in feat_ds.metadata["event_annotations"]
-                    if str(ev.get("label", ev.get("trial_type", ""))).lower() in {"rest", "baseline", "fixation"}
-                    and ev.get("trial_id") is not None
-                }
-                if rest_trials:
-                    baseline_mask = np.asarray([
-                        (s.trial_id.value in rest_trials) if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} else False
-                        for s in feat_ds.samples
-                    ], dtype=bool)
-
-            if subj_norm_cfg.mode == "baseline_logratio" and baseline_mask is None:
-                raise ConfigError(
-                    "baseline_logratio requires baseline intervals; none found. "
-                    "Set features.subject_normalization.mode='robust' explicitly."
-                )
-
-            sn_norm = SubjectNormalizer(
-                mode=subj_norm_cfg.mode,
-                causal_prefix_windows=subj_norm_cfg.causal_prefix_windows,
-            )
-            normed_X, _ = sn_norm.transform(feat_ds.data, subj_keys, baseline_mask=baseline_mask)
-            feat_ds = _dc_replace_sn(feat_ds, data=normed_X)
-            subj_arr = np.asarray(subj_keys, dtype=object)
-            for s_id in dict.fromkeys(subj_keys):
-                s_idxs = tuple(int(i) for i in np.flatnonzero(subj_arr == s_id))
-                ledger.record(
-                    FitLedgerEntry(
-                        fit_id=f"within_subj_{s_id}",
-                        component_name=f"SubjectNormalizer({subj_norm_cfg.mode})",
-                        operation_category=OperationCategory.WITHIN_SUBJECT_TRANSFORM,
-                        experiment_id="pre_split",
-                        protocol_id=str(config.evaluation.protocol_id or "auto"),
-                        fold_id=-1,
-                        train_sample_fingerprint=str(s_id),
-                        train_sample_fingerprint_indices=s_idxs,
-                        authorized=True,
-                        executed=True,
-                        reason="within_subject_only",
-                    )
-                )
-
-        # W1-03: Composite trial keys + label-consistency check for input-side trial aggregation
         is_input_collapsed = False
         n_trials_after_aggregation: Optional[int] = None
         aggregation_dropped_trials = 0
-        if config.evaluation.aggregation_mode == "mean_feature" and req_rep == "tabular" and feat_ds.samples:
-            from dataclasses import replace as _dc_replace_agg
-            from emolab.eval.aggregation import aggregate_features
+        subj_norm_cfg = config.features.subject_normalization
 
-            eff_reducer = config.evaluation.aggregation_reducer
-            t_keys_list = [_composite_trial_key(s) for s in feat_ds.samples]
-            agg_f = aggregate_features(
-                feat_ds.data,
-                tuple(t_keys_list),
-                y=feat_ds.labels,
-                reducer=eff_reducer,
-                min_windows=config.evaluation.aggregation_min_windows,
-            )
-            f_idx = list(agg_f.first_indices)
-            if eff_reducer == "mean":
-                new_names = tuple(f"{n}__mean" for n in feat_ds.feature_names)
+        if stream_res is not None:
+            prepared_ds = stream_res.dataset
+            feat_ds = stream_res.dataset
+            n_windows_excluded = stream_res.n_windows_excluded
+            qc_exclusion_summary = stream_res.qc_exclusion_summary
+            is_input_collapsed = stream_res.is_input_collapsed
+            n_trials_after_aggregation = stream_res.n_trials_after_aggregation
+            aggregation_dropped_trials = stream_res.aggregation_dropped_trials
+            prep_res = None
+            if req_rep == "tabular" and subj_norm_cfg.mode != "none" and feat_ds.samples:
+                from emolab.splits.ledger import FitLedgerEntry, OperationCategory
+
+                s_arr = np.asarray([
+                    str(s.subject_id.value) if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value else s.sample_id
+                    for s in feat_ds.samples
+                ], dtype=object)
+                for s_id in dict.fromkeys(s_arr.tolist()):
+                    s_idxs = tuple(int(i) for i in np.flatnonzero(s_arr == s_id))
+                    ledger.record(
+                        FitLedgerEntry(
+                            fit_id=f"within_subj_{s_id}",
+                            component_name=f"SubjectNormalizer({subj_norm_cfg.mode})",
+                            operation_category=OperationCategory.WITHIN_SUBJECT_TRANSFORM,
+                            experiment_id="pre_split",
+                            protocol_id=str(config.evaluation.protocol_id or "auto"),
+                            fold_id=-1,
+                            train_sample_fingerprint=str(s_id),
+                            train_sample_fingerprint_indices=s_idxs,
+                            authorized=True,
+                            executed=True,
+                            reason="within_subject_only",
+                        )
+                    )
+        else:
+            # 1. Preprocessing & optional windowing (ACC-06: filter/resample/reference CONTINUOUS_EEG before epoching)
+            _logger.info("Stage 1/4: Preprocessing dataset (shape=%s, rep=%s)", cur_ds.data.shape, cur_ds.representation_type.value)
+            if cur_ds.representation_type == RepresentationType.CONTINUOUS_EEG:
+                prep_res = self.prep_eng.run_continuous(
+                    cur_ds,
+                    config,
+                    profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
+                    target_unit=config.signal.units,
+                )
+                win_cfg = WindowingConfig(
+                    window_sec=config.features.window_sec,
+                    overlap=config.features.overlap,
+                )
+                if prep_res.dataset.metadata.get("event_annotations") and prep_res.dataset.metadata.get("label_mapping_resolved"):
+                    w_ds = WindowingEngine().segment_by_annotations(
+                        prep_res.dataset,
+                        win_cfg,
+                        prep_res.dataset.metadata["event_annotations"],
+                        prep_res.dataset.metadata["label_mapping_resolved"],
+                    ).dataset
+                else:
+                    w_ds = WindowingEngine().segment(prep_res.dataset, win_cfg).dataset
+                prepared_ds = w_ds
             else:
-                new_names = tuple(f"{n}__mean" for n in feat_ds.feature_names) + tuple(f"{n}__std" for n in feat_ds.feature_names)
-            feat_ds = _dc_replace_agg(
-                feat_ds,
-                data=agg_f.X,
-                samples=tuple(feat_ds.samples[i] for i in f_idx),
-                windows=tuple(feat_ds.windows[i] for i in f_idx) if feat_ds.windows else (),
-                labels=feat_ds.labels[f_idx] if feat_ds.labels is not None else None,
-                feature_names=new_names,
-            )
-            is_input_collapsed = True
-            n_trials_after_aggregation = len(agg_f.trial_keys)
-            aggregation_dropped_trials = len(agg_f.dropped_trials)
+                prep_res = self.prep_eng.run(
+                    cur_ds,
+                    config,
+                    profile=PreprocessingProfile.P1_STANDARD_CONFIGURED,
+                    target_unit=config.signal.units,
+                    window_cfg=None,
+                )
+                prepared_ds = prep_res.dataset
+
+            # ACC2-08: Run QC (flag or exclude) and actually remove excluded windows before feature extraction
+            if config.preprocessing.qc_enabled and prepared_ds.representation_type == RepresentationType.EPOCHED_EEG:
+                from dataclasses import replace as _dc_replace_qc
+                from emolab.prep.exceptions import PolicyError
+                from emolab.prep.qc import QualityControlEngine
+
+                qc_cfg = dict(config.preprocessing.qc or {})
+                qc_eng = QualityControlEngine(**qc_cfg) if qc_cfg else self.prep_eng.qc_eng if hasattr(self.prep_eng, "qc_eng") else QualityControlEngine()
+                qc_res = qc_eng.evaluate(prepared_ds)
+                prep_res = _dc_replace_qc(prep_res, qc_report=qc_res)
+                if qc_res.exclusions and qc_cfg.get("exclusion_policy", "none") == "exclude":
+                    bad_ids = {
+                        str(wid)
+                        for exc in qc_res.exclusions
+                        if exc.scope == "epoch"
+                        for wid in exc.excluded_identities
+                    }
+                    keep_idx = [
+                        i for i, s in enumerate(prepared_ds.samples)
+                        if (
+                            str(i) not in bad_ids
+                            and (str(s.window_id.value) if s.window_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.window_id.value is not None else str(i)) not in bad_ids
+                            and s.sample_id not in bad_ids
+                        )
+                    ]
+                    drop_idx = [i for i in range(len(prepared_ds.samples)) if i not in set(keep_idx)]
+                    if drop_idx:
+                        n_windows_excluded = len(drop_idx)
+                        before_dist = (
+                            {int(k): int(v) for k, v in zip(*np.unique(prepared_ds.labels, return_counts=True))}
+                            if prepared_ds.labels is not None
+                            else {}
+                        )
+                        if not keep_idx:
+                            raise PolicyError(
+                                f"QC exclusion removed all {len(prepared_ds.samples)} windows; cannot continue",
+                                context={"n_windows_excluded": n_windows_excluded},
+                            )
+                        after_labels = prepared_ds.labels[keep_idx] if prepared_ds.labels is not None else None
+                        after_dist = (
+                            {int(k): int(v) for k, v in zip(*np.unique(after_labels, return_counts=True))}
+                            if after_labels is not None
+                            else {}
+                        )
+                        affected_trials = sorted({_composite_trial_key(prepared_ds.samples[i]) for i in drop_idx})
+                        affected_subjects = sorted({
+                            str(prepared_ds.samples[i].subject_id.value)
+                            if prepared_ds.samples[i].subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and prepared_ds.samples[i].subject_id.value
+                            else "unknown"
+                            for i in drop_idx
+                        })
+                        exclusion_reasons = sorted({exc.reason for exc in qc_res.exclusions if exc.scope == "epoch"})
+                        qc_exclusion_summary = {
+                            "n_windows_before": len(prepared_ds.samples),
+                            "n_windows_after": len(keep_idx),
+                            "n_windows_excluded": n_windows_excluded,
+                            "affected_trials_count": len(affected_trials),
+                            "affected_subjects": affected_subjects,
+                            "exclusion_reasons": exclusion_reasons,
+                            "class_distribution_before": before_dist,
+                            "class_distribution_after": after_dist,
+                        }
+                        if before_dist and set(after_dist.keys()) != set(before_dist.keys()):
+                            raise PolicyError(
+                                f"QC exclusion removed entire class(es): before={before_dist}, after={after_dist}",
+                                context=qc_exclusion_summary,
+                            )
+                        _logger.info("QC excluded %d/%d windows", n_windows_excluded, len(prepared_ds.samples))
+                        prepared_ds = _dc_replace_qc(
+                            prepared_ds,
+                            data=prepared_ds.data[keep_idx],
+                            samples=tuple(prepared_ds.samples[i] for i in keep_idx),
+                            windows=tuple(prepared_ds.windows[i] for i in keep_idx) if prepared_ds.windows else (),
+                            labels=after_labels,
+                        )
+
+            # 2. Check model eligibility & representation routing (Phase 8)
+            _logger.info("Stage 2/4: Extracting features for model=%s (shape=%s)", model_id, prepared_ds.data.shape)
+            if req_rep == "covariance":
+                cov_res = self.feat_eng.extract_covariance(prepared_ds)
+                if not cov_res.valid:
+                    raise CovarianceValidationError(
+                        f"Covariance matrices failed strict SPD validation for Riemannian routing at indices {cov_res.invalid_indices}",
+                        context={"invalid_indices": cov_res.invalid_indices},
+                    )
+                has_cov = cov_res.valid
+                feat_ds = prepared_ds
+            elif req_rep == "fusion":
+                cov_res = self.feat_eng.extract_covariance(prepared_ds)
+                if not cov_res.valid:
+                    raise CovarianceValidationError(
+                        f"Covariance matrices failed strict SPD validation for fusion routing at indices {cov_res.invalid_indices}",
+                        context={"invalid_indices": cov_res.invalid_indices},
+                    )
+                has_cov = cov_res.valid
+                feat_ds, _ = self.feat_eng.extract_tabular(prepared_ds, config=config)
+            elif req_rep == "tabular":
+                feat_ds, _ = self.feat_eng.extract_tabular(prepared_ds, config=config)
+            else:
+                feat_ds = prepared_ds
+
+            # ACC2-01 & ACC-02: Within-subject / per-recording normalization (cov + tab) without cross-subject leakage
+            subj_keys = tuple(
+                str(s.subject_id.value)
+                if s.subject_id.state in {FieldState.KNOWN, FieldState.DECLARED} and s.subject_id.value
+                else s.sample_id
+                for s in feat_ds.samples
+            ) if feat_ds.samples else ()
+
+            cov_mats = cov_res.matrices if cov_res is not None else None
+            if cov_mats is not None and req_rep in {"covariance", "fusion"} and subj_keys:
+                from emolab.models.riemannian import per_subject_recenter
+                from emolab.splits.ledger import FitLedgerEntry, OperationCategory
+
+                cov_mats = per_subject_recenter(cov_mats, subj_keys)
+                subj_arr_cov = np.asarray(subj_keys, dtype=object)
+                for s_id in dict.fromkeys(subj_keys):
+                    s_idxs = tuple(int(i) for i in np.flatnonzero(subj_arr_cov == s_id))
+                    ledger.record(
+                        FitLedgerEntry(
+                            fit_id=f"within_subj_cov_{s_id}",
+                            component_name="PerSubjectRiemannianRecenter",
+                            operation_category=OperationCategory.WITHIN_SUBJECT_TRANSFORM,
+                            experiment_id="pre_split",
+                            protocol_id=str(config.evaluation.protocol_id or "auto"),
+                            fold_id=-1,
+                            train_sample_fingerprint=str(s_id),
+                            train_sample_fingerprint_indices=s_idxs,
+                            authorized=True,
+                            executed=True,
+                            reason="within_subject_only",
+                        )
+                    )
+
+            if subj_norm_cfg.mode != "none" and req_rep in {"tabular", "fusion"} and feat_ds.samples:
+                from dataclasses import replace as _dc_replace_sn
+                from emolab.config import ConfigError
+                from emolab.features.subject_normalization import SubjectNormalizer
+                from emolab.splits.ledger import FitLedgerEntry, OperationCategory
+
+                baseline_mask = None
+                raw_bmask = feat_ds.metadata.get("baseline_mask") if feat_ds.metadata else None
+                if raw_bmask is not None and len(raw_bmask) == len(feat_ds.samples):
+                    baseline_mask = np.asarray(raw_bmask, dtype=bool)
+                elif feat_ds.metadata and feat_ds.metadata.get("event_annotations"):
+                    rest_trials = {
+                        str(ev.get("trial_id"))
+                        for ev in feat_ds.metadata["event_annotations"]
+                        if str(ev.get("label", ev.get("trial_type", ""))).lower() in {"rest", "baseline", "fixation"}
+                        and ev.get("trial_id") is not None
+                    }
+                    if rest_trials:
+                        baseline_mask = np.asarray([
+                            (s.trial_id.value in rest_trials) if s.trial_id.state in {FieldState.KNOWN, FieldState.DECLARED} else False
+                            for s in feat_ds.samples
+                        ], dtype=bool)
+
+                if subj_norm_cfg.mode == "baseline_logratio" and baseline_mask is None:
+                    raise ConfigError(
+                        "baseline_logratio requires baseline intervals; none found. "
+                        "Set features.subject_normalization.mode='robust' explicitly."
+                    )
+
+                sn_norm = SubjectNormalizer(
+                    mode=subj_norm_cfg.mode,
+                    causal_prefix_windows=subj_norm_cfg.causal_prefix_windows,
+                )
+                normed_X, _ = sn_norm.transform(feat_ds.data, subj_keys, baseline_mask=baseline_mask)
+                feat_ds = _dc_replace_sn(feat_ds, data=normed_X)
+                subj_arr = np.asarray(subj_keys, dtype=object)
+                for s_id in dict.fromkeys(subj_keys):
+                    s_idxs = tuple(int(i) for i in np.flatnonzero(subj_arr == s_id))
+                    ledger.record(
+                        FitLedgerEntry(
+                            fit_id=f"within_subj_{s_id}",
+                            component_name=f"SubjectNormalizer({subj_norm_cfg.mode})",
+                            operation_category=OperationCategory.WITHIN_SUBJECT_TRANSFORM,
+                            experiment_id="pre_split",
+                            protocol_id=str(config.evaluation.protocol_id or "auto"),
+                            fold_id=-1,
+                            train_sample_fingerprint=str(s_id),
+                            train_sample_fingerprint_indices=s_idxs,
+                            authorized=True,
+                            executed=True,
+                            reason="within_subject_only",
+                        )
+                    )
+
+            # W1-03: Composite trial keys + label-consistency check for input-side trial aggregation
+            if config.evaluation.aggregation_mode == "mean_feature" and req_rep == "tabular" and feat_ds.samples:
+                from dataclasses import replace as _dc_replace_agg
+                from emolab.eval.aggregation import aggregate_features
+
+                eff_reducer = config.evaluation.aggregation_reducer
+                t_keys_list = [_composite_trial_key(s) for s in feat_ds.samples]
+                agg_f = aggregate_features(
+                    feat_ds.data,
+                    tuple(t_keys_list),
+                    y=feat_ds.labels,
+                    reducer=eff_reducer,
+                    min_windows=config.evaluation.aggregation_min_windows,
+                )
+                f_idx = list(agg_f.first_indices)
+                if eff_reducer == "mean":
+                    new_names = tuple(f"{n}__mean" for n in feat_ds.feature_names)
+                else:
+                    new_names = tuple(f"{n}__mean" for n in feat_ds.feature_names) + tuple(f"{n}__std" for n in feat_ds.feature_names)
+                feat_ds = _dc_replace_agg(
+                    feat_ds,
+                    data=agg_f.X,
+                    samples=tuple(feat_ds.samples[i] for i in f_idx),
+                    windows=tuple(feat_ds.windows[i] for i in f_idx) if feat_ds.windows else (),
+                    labels=feat_ds.labels[f_idx] if feat_ds.labels is not None else None,
+                    feature_names=new_names,
+                )
+                is_input_collapsed = True
+                n_trials_after_aggregation = len(agg_f.trial_keys)
+                aggregation_dropped_trials = len(agg_f.dropped_trials)
 
         elig = evaluate_model_eligibility(
             prepared_ds,
@@ -510,9 +571,30 @@ class NeuroVisionPipeline:
         total_folds = len(plan.manifest.folds)
         eff_workers = min(int(config.evaluation.workers), os.cpu_count() or 1, total_folds) if selection == "fixed" else 1
 
+        ckpt_mgr = None
+        resumed_folds: dict[int, Any] = {}
+        if config.checkpoint.enabled and selection == "fixed":
+            from emolab.pipeline_streaming import FoldCheckpointManager
+
+            ckpt_mgr = FoldCheckpointManager(
+                run_dir,
+                dataset_fingerprint=plan.manifest.dataset_fingerprint,
+                config_fingerprint=cfg_fp,
+                model_id=model_id,
+                protocol_id=plan.manifest.protocol_id,
+                total_folds=total_folds,
+            )
+            resumed_folds = ckpt_mgr.prepare_or_validate(resume=config.checkpoint.resume)
+            if resumed_folds:
+                _logger.info("Resuming from checkpoint: %d/%d folds already completed", len(resumed_folds), total_folds)
+
         def _exec_fold(fold_idx_and_b: tuple[int, Any]) -> tuple[int, Any, FitLedger, Optional[dict[str, Any]], Optional[dict[str, Any]]]:
             f_idx, b = fold_idx_and_b
-            _logger.info("Stage 3/4: Training fold [%d/%d] (model=%s)", f_idx, total_folds, model_id)
+            if b.fold_id in resumed_folds:
+                rec_c = resumed_folds[b.fold_id]
+                return f_idx, rec_c["fold_result"], FitLedger(), None, None
+            if f_idx == 1 or f_idx == total_folds or f_idx % 50 == 0 or total_folds <= 100:
+                _logger.info("Stage 3/4: Training fold [%d/%d] (model=%s)", f_idx, total_folds, model_id)
             fold_ledger = FitLedger() if eff_workers > 1 else ledger
             ctx = FoldContext(b, ledger=fold_ledger, dataset_fingerprint=plan.manifest.dataset_fingerprint, config_fingerprint=cfg_fp)
             fold_model_id = model_id
@@ -552,6 +634,8 @@ class NeuroVisionPipeline:
                 )
             except TrainingBudgetExceeded as exc:
                 return f_idx, None, fold_ledger, nested_rec, {"fold_id": b.fold_id, "aborted": True, **(exc.context or {})}  # type: ignore[return-value]
+            if ckpt_mgr is not None:
+                ckpt_mgr.save_fold(b.fold_id, {"fold_id": b.fold_id, "fold_result": f_res})
             b_fail = None
             if getattr(f_res, "time_budget_exceeded", False):
                 b_fail = {
@@ -767,16 +851,20 @@ class NeuroVisionPipeline:
             "dataset_fingerprint": plan.manifest.dataset_fingerprint,
             "config_fingerprint": cfg_fp,
             "powerline_hz": config.signal.powerline_hz,
-            "applied_steps": list(prep_res.provenance.transformation_history),
-            "planned_operations": [op.model_dump(mode="json") for op in prep_res.plan.operations],
+            "applied_steps": list(prep_res.provenance.transformation_history) if prep_res is not None else list(stream_res.applied_steps if stream_res else ()),
+            "planned_operations": [op.model_dump(mode="json") for op in prep_res.plan.operations] if prep_res is not None else [],
             "preprocessing_state": prepared_ds.preprocessing_state.model_dump(mode="json"),
-            "provenance": prep_res.provenance.model_dump(mode="json"),
-            "qc_report": prep_res.qc_report.model_dump(mode="json") if prep_res.qc_report is not None else None,
+            "provenance": prep_res.provenance.model_dump(mode="json") if prep_res is not None else (prepared_ds.provenance.model_dump(mode="json") if prepared_ds.provenance else None),
+            "qc_report": prep_res.qc_report.model_dump(mode="json") if (prep_res is not None and prep_res.qc_report is not None) else None,
             "qc_exclusion_summary": qc_exclusion_summary,
         }
         (run_dir / "preprocessing" / "qc_report.json").write_text(
             json.dumps(prep_payload, indent=2, sort_keys=True), encoding="utf-8"
         )
+        if inventory_report is not None:
+            (run_dir / "dataset_inventory.json").write_text(
+                inventory_report.model_dump_json(indent=2), encoding="utf-8"
+            )
         (run_dir / "evaluation_bundle.json").write_text(bundle.model_dump_json(), encoding="utf-8")
 
         model_path = run_dir / "models" / f"{model_id}.joblib"
@@ -906,6 +994,17 @@ class NeuroVisionPipeline:
                 "stimulus_id_fallback_used": stim_fallback,
             },
             "aggregation_dropped_trials": aggregation_dropped_trials,
+            "skipped_cells_count": len(plan.manifest.skipped_cells),
+            "skipped_cells": list(plan.manifest.skipped_cells),
+            "streaming": (
+                {
+                    "subjects_processed": stream_res.subjects_processed,
+                    "cache_hits": stream_res.cache_hits,
+                    "cache_misses": stream_res.cache_misses,
+                }
+                if stream_res is not None
+                else None
+            ),
         }
         if agg_diag is not None:
             extra_manifest["aggregation_diagnostic"] = agg_diag

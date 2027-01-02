@@ -33,6 +33,7 @@ class DatasetConfig(_StrictModel):
     group_key: Optional[str] = None
     sidecar_path: Optional[str] = None
     require_labels: bool = False
+    expected_subjects: Optional[int] = Field(default=None, ge=1)
 
 
 class MetadataConfig(_StrictModel):
@@ -203,6 +204,17 @@ class ModelConfig(_StrictModel):
         return self
 
 
+class CacheConfig(_StrictModel):
+    enabled: bool = True
+    dir: Path = Path(".cache/emolab")
+
+
+class CheckpointConfig(_StrictModel):
+    enabled: bool = True
+    save_every_folds: int = Field(default=100, ge=1)
+    resume: bool = True
+
+
 class OutputConfig(_StrictModel):
     runs_dir: Optional[Path] = None
     save_predictions: bool = True
@@ -222,6 +234,8 @@ class EmolabConfig(_StrictModel):
     features: FeatureConfig = Field(default_factory=FeatureConfig)
     evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
     model: ModelConfig = Field(default_factory=ModelConfig)
+    cache: CacheConfig = Field(default_factory=CacheConfig)
+    checkpoint: CheckpointConfig = Field(default_factory=CheckpointConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
 
     @model_validator(mode="after")

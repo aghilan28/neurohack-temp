@@ -53,7 +53,31 @@ def cmd_validate(config_path: str | Path, *, profile_path: Optional[str | Path] 
             "validation_evidence": res.validation_evidence.model_dump(mode="json"),
         }
     proposal = svc.validate(cfg.dataset.path, config=cfg)
-    return {"config_valid": True, "dataset_path": str(cfg.dataset.path), "mapping_proposal": proposal.model_dump()}
+    out = {"config_valid": True, "dataset_path": str(cfg.dataset.path), "mapping_proposal": proposal.model_dump()}
+    if cfg.dataset.path is not None and Path(cfg.dataset.path).is_dir():
+        from emolab.ingest.inventory import validate_bids_eeg_inventory
+
+        inv = validate_bids_eeg_inventory(
+            cfg.dataset.path,
+            expected_subjects=cfg.dataset.expected_subjects,
+            target_field=cfg.labels.target_field,
+            label_mapping=cfg.labels.mapping,
+            fail_on_incomplete=(cfg.dataset.expected_subjects is not None),
+        )
+        out["inventory_summary"] = {
+            "dataset_name": inv.dataset_name,
+            "dataset_version": inv.dataset_version,
+            "expected_subjects": inv.expected_subjects,
+            "discovered_subjects": len(inv.discovered_subjects),
+            "valid_subjects": len(inv.valid_subjects),
+            "missing_subjects": list(inv.missing_subjects),
+            "malformed_recordings": len(inv.malformed_recordings),
+            "unique_stimuli": len(inv.unique_stimuli),
+            "sampling_frequencies_hz": list(inv.sampling_frequencies_hz),
+            "channel_counts": list(inv.channel_counts),
+            "valid": inv.valid,
+        }
+    return out
 
 
 def cmd_run(

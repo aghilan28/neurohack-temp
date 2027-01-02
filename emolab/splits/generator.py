@@ -135,6 +135,7 @@ class AdaptiveSplitSelector:
         X_dummy = np.zeros((n_obs, 1), dtype=np.float64)
         groups_arr = np.asarray(grp.group_labels)
 
+        skipped_cells: list[dict[str, str]] = []
         if pid in {ProtocolID.P01_LOSO, ProtocolID.P02_LEAVE_ONE_GROUP_OUT}:
             splitter = LeaveOneGroupOut()
             raw_folds = list(splitter.split(X_dummy, y, groups_arr))
@@ -148,18 +149,31 @@ class AdaptiveSplitSelector:
                     f"Protocol P09 (DoubleDisjoint) requires >= 3 subjects and >= 3 stimuli, "
                     f"found subjects={len(unique_subj)}, stimuli={len(unique_stim)}"
                 )
+            # O(n_obs) pre-indexing so 123x24 = 2,952 cells do not scan n_obs repeatedly
+            by_cell: dict[tuple[object, object], list[int]] = {}
+            by_subj: dict[object, set[int]] = {s: set() for s in unique_subj}
+            by_stim: dict[object, set[int]] = {t: set() for t in unique_stim}
+            all_idx = set(range(n_obs))
+            for i in range(n_obs):
+                sv, tv = subj_vals[i], stim_vals[i]
+                by_cell.setdefault((sv, tv), []).append(i)
+                by_subj[sv].add(i)
+                by_stim[tv].add(i)
             raw_folds = []
-            skipped_cells: list[dict[str, str]] = []
             for s in unique_subj:
+                excl_s = by_subj[s]
                 for t in unique_stim:
-                    te_idx = np.array([i for i in range(n_obs) if subj_vals[i] == s and stim_vals[i] == t], dtype=int)
-                    tr_idx = np.array([i for i in range(n_obs) if subj_vals[i] != s and stim_vals[i] != t], dtype=int)
-                    if te_idx.size == 0:
+                    cell_idxs = by_cell.get((s, t), [])
+                    if not cell_idxs:
                         skipped_cells.append({"subject_id": str(s), "stimulus_id": str(t), "reason": "empty_test"})
                         continue
-                    if tr_idx.size == 0:
+                    te_idx = np.asarray(cell_idxs, dtype=int)
+                    excl = excl_s | by_stim[t]
+                    tr_list = sorted(all_idx - excl)
+                    if not tr_list:
                         skipped_cells.append({"subject_id": str(s), "stimulus_id": str(t), "reason": "empty_train"})
                         continue
+                    tr_idx = np.asarray(tr_list, dtype=int)
                     if np.unique(y[tr_idx]).size < 2:
                         skipped_cells.append({"subject_id": str(s), "stimulus_id": str(t), "reason": "single_class_train"})
                         continue
@@ -243,6 +257,7 @@ class AdaptiveSplitSelector:
             config_fingerprint=cfg_fp,
             enforced_disjoint_keys=group_keys,
             folds=tuple(boundaries),
+            skipped_cells=tuple(skipped_cells),
         )
         stim_confounded = False
         fallback_used = bool(
